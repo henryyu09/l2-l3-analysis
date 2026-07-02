@@ -1,7 +1,7 @@
 """Stratify model AUC by market activity level to test the
 "regime classifier vs queue dynamics" hypothesis.
 
-Runs LR on the 0.1s horizon using results/one_day_val/ parquet files,
+Runs LR on the 0.1s horizon using data/one_day_val/ parquet files,
 then reports AUC within fill_vol_bid terciles.
 
 Usage::
@@ -24,11 +24,11 @@ def main() -> None:
     from sklearn.preprocessing import StandardScaler
 
     root = Path(__file__).resolve().parent.parent
-    data_dir = root / "results" / "one_day_val"
+    data_dir = root / "data" / "one_day_val"
     horizon_ns = 100_000_000
     y_col = f"filled_{horizon_ns}ns"
 
-    # 1. Load days 1-9 (results/one_day_val/ uses day_1..day_9)
+    # 1. Load days 1-9 (data/one_day_val/ uses day_1..day_9)
     all_days = []
     for i in range(1, 10):
         df = (

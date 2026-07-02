@@ -26,7 +26,7 @@ from scripts.export_days import _process_one_day, DIR
 # We use a dummy date that won't collide with real data
 TEST_DATE = "29990101"
 DATA_DIR = DIR  # where _process_one_day looks for MBO parquet files
-OUT_DIR = Path("results/one_day_val")
+OUT_DIR = Path("data/one_day_val")
 
 
 def _build_mbo_df(for_toxic: bool = True) -> pl.DataFrame:

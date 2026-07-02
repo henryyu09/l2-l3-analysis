@@ -1,9 +1,4 @@
 """Evaluation metrics and per-day analysis for fill-probability models.
-
-Provides the full evaluation contract: ROC-AUC, Brier score, precision at
-10% recall, calibration curves, per-day breakdown, and error analysis.
-
-All functions accept numpy arrays, not DataFrames — callers convert.
 """
 
 from pathlib import Path
@@ -80,20 +75,6 @@ def evaluate_per_day(
     feature_cols: list[str] | None = None,
 ) -> dict[str, dict[str, float]]:
     """Evaluate model on each test day separately.
-
-    Parameters
-    ----------
-    model : trained model with predict_proba
-    test_days : dict mapping 'test_day_N' → DataFrame with features + labels
-    horizon_ns : int — which horizon to evaluate
-    model_name : str — label for results
-    feature_cols : list[str], optional — which columns to use as features.
-        If None, inferred by excluding ``filled_*``, ``timestamp_ns``,
-        and ``day_index``.
-
-    Returns
-    -------
-    {day_name: {auc: ..., brier: ..., ...}}
     """
     y_col = f"filled_{horizon_ns}ns"
     if feature_cols is None:
@@ -115,7 +96,6 @@ def plot_roc_curves(
     y_pred_by_model: dict[str, np.ndarray],
     output_path: str,
 ) -> None:
-    """Plot ROC curves for multiple models on the same axes."""
     plt.figure(figsize=(8, 6))
     for model_name, y_pred in y_pred_by_model.items():
         fpr, tpr, _ = roc_curve(y_true, y_pred)
@@ -141,7 +121,6 @@ def plot_calibration_curves(
     output_path: str,
     n_bins: int = 10,
 ) -> None:
-    """Plot calibration curves for multiple models."""
     plt.figure(figsize=(8, 6))
     for model_name, y_pred in y_pred_by_model.items():
         prob_true, prob_pred = calibration_curve(y_true, y_pred, n_bins=n_bins)
@@ -164,7 +143,6 @@ def plot_per_day_auc(
     per_day_results: dict[str, dict[str, float]],
     output_path: str,
 ) -> None:
-    """Plot per-day AUC as grouped bars."""
     days = sorted(per_day_results.keys())
     models = sorted({v["model"] for v in per_day_results.values()})
 
@@ -196,12 +174,9 @@ def error_analysis(
     features: pl.DataFrame,
     output_path: str,
 ) -> pl.DataFrame:
-    """Analyze where predictions fail, grouped by feature quantiles.
-
+    """
     For each feature, splits data into quartiles and reports AUC and
     mean error within each quartile.
-
-    Returns a DataFrame with one row per (feature, quartile) pair.
     """
     rows = []
     for col in features.columns:
@@ -236,11 +211,6 @@ def error_analysis(
     result.write_csv(output_path)
     return result
 
-
-# ---------------------------------------------------------------------------
-# Internal helpers
-# ---------------------------------------------------------------------------
-
 def _precision_recall_curve(
     y_true: np.ndarray,
     y_pred: np.ndarray,
@@ -271,23 +241,6 @@ def permutation_test(
     model is learning genuine temporal patterns, permuted AUC should be
     ~0.50.  If permuted AUC stays high (>0.55), there is structural leakage
     (row-ordering dependence, stale features, etc.).
-
-    Parameters
-    ----------
-    model_cls : class
-        Uninstantiated sklearn-compatible model class.
-    X : np.ndarray
-        Feature matrix (same as used for real training).
-    y : np.ndarray
-        Label vector (will be shuffled internally).
-    n_permutations : int
-        Number of shuffles (default 5).
-    model_kwargs : dict, optional
-        Passed to model constructor.
-
-    Returns
-    -------
-    dict with keys: permuted_aucs (list), mean_auc, std_auc, real_auc
     """
     if model_kwargs is None:
         model_kwargs = {}
@@ -320,11 +273,6 @@ def permutation_test(
     }
 
 
-# ---------------------------------------------------------------------------
-# Stage 2: Adverse selection evaluation + Q-score composition
-# ---------------------------------------------------------------------------
-
-
 def evaluate_toxic_model(
     y_true_toxic: np.ndarray,
     y_pred_toxic_proba: np.ndarray,
@@ -332,26 +280,6 @@ def evaluate_toxic_model(
     model_name: str = "",
 ) -> dict[str, float]:
     """Evaluate a Stage 2 toxic-fill classifier on the filled subset only.
-
-    Parameters
-    ----------
-    y_true_toxic : np.ndarray
-        Binary ground truth: 1 = toxic fill (mid dropped >= 1 tq post-fill).
-        This array includes ALL rows (filled + unfilled); unfilled rows
-        should have NaN/0 in the toxic column.
-    y_pred_toxic_proba : np.ndarray
-        Predicted probability of toxic fill from the Stage 2 model.
-        Shape matches y_true_toxic.
-    y_filled_mask : np.ndarray, bool
-        Boolean mask: True for rows where a fill actually occurred.
-        Only these rows are used for evaluation.
-    model_name : str, optional
-        Label for the results dict.
-
-    Returns
-    -------
-    dict with keys: model, auc, brier, n_filled.
-    auc and brier will be NaN if < 2 unique target values in the filled subset.
     """
     # Filter to filled rows only — you can't evaluate adverse on unfilled orders
     y_true = y_true_toxic[y_filled_mask]
@@ -393,24 +321,7 @@ def compute_q_score(
     """Compute the two-stage execution quality score Q(X).
 
     Q(X) = P(fill | X) × P(not-toxic | fill, X)
-
-    This is the UNCONDITIONAL expected quality: for any observation (not
-    conditional on having filled), Q is the probability that (a) we fill
-    AND (b) the fill is not toxic.
-
     Both inputs must be predicted probabilities in [0, 1].
-
-    Parameters
-    ----------
-    p_fill : np.ndarray
-        P(fill | X) from the Stage 1 model (fill-probability).
-    p_not_toxic_given_fill : np.ndarray
-        1 − P(toxic | fill, X) from the Stage 2 model.
-
-    Returns
-    -------
-    np.ndarray
-        Q scores, element-wise product, range [0, 1].
     """
     return p_fill * p_not_toxic_given_fill
 
@@ -420,19 +331,6 @@ def evaluate_q_score(
     y_filled_mask: np.ndarray | None = None,
 ) -> dict[str, float]:
     """Report summary statistics of the Q score distribution.
-
-    Parameters
-    ----------
-    q_scores : np.ndarray
-        Q(X) values for all observations, range [0, 1].
-    y_filled_mask : np.ndarray, bool, optional
-        Boolean mask separating filled vs unfilled rows.
-        If provided, reports statistics for both subsets separately.
-
-    Returns
-    -------
-    dict with keys for mean/median/percentile Q scores.
-    All NaN-aware (handles NaNs gracefully).
     """
     result = {
         "mean_q_all": float(np.nanmean(q_scores)),

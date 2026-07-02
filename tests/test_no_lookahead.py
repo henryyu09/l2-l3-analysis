@@ -390,7 +390,7 @@ def test_no_lookahead_build_dataset_excludes_labels():
     """build_dataset must produce feature matrices that exclude label columns."""
     # This tests the full pipeline: ensure labels are separated from features.
     # We use synthetic per-day parquet files.
-    tmp_path = Path("results/one_day_val")
+    tmp_path = Path("data/one_day_val")
     if not tmp_path.exists():
         pytest.skip("No real data available; run pipeline first")
 
@@ -419,7 +419,7 @@ def test_no_lookahead_build_dataset_excludes_labels():
 
 def test_no_lookahead_build_dataset_feature_cols_no_labels():
     """The feature columns list (used for model training) must exclude labels."""
-    tmp_path = Path("results/one_day_val")
+    tmp_path = Path("data/one_day_val")
     if not tmp_path.exists():
         pytest.skip("No real data available; run pipeline first")
 
@@ -456,7 +456,7 @@ def test_no_lookahead_build_dataset_feature_cols_no_labels():
 def test_no_lookahead_walk_forward_days():
     """build_dataset must produce train < val < test day ordering
     (no cross-day contamination)."""
-    tmp_path = Path("results/one_day_val")
+    tmp_path = Path("data/one_day_val")
     if not tmp_path.exists():
         pytest.skip("No real data available; run pipeline first")
 
@@ -489,7 +489,7 @@ def test_no_lookahead_walk_forward_days():
 
 def test_no_lookahead_walk_forward_no_shuffle():
     """Within each split, timestamps must be monotonically increasing."""
-    tmp_path = Path("results/one_day_val")
+    tmp_path = Path("data/one_day_val")
     if not tmp_path.exists():
         pytest.skip("No real data available; run pipeline first")
 

@@ -1,7 +1,4 @@
 """Data loading and streaming interface for L3/L2 datasets.
-
-All MBP-10 data is loaded via Polars streaming to handle the ~55 GB dataset.
-L3 (MBO) data is typically smaller and may be loaded eagerly.
 """
 
 from dataclasses import dataclass
@@ -47,7 +44,7 @@ def _normalize_mbo(path: str) -> "pl.DataFrame":
     """Load and normalize MBO data into a prepared Polars DataFrame.
 
     Shared by ``load_day_mbo`` and ``stream_day_mbo``.  All column
-    transformations are applied once here (columnar, ~1 GB for 11.3M rows).
+    transformations are applied once here
 
     Returns a DataFrame with columns:
         timestamp_ns, norm_side, price_tq, order_id_str,
@@ -183,12 +180,9 @@ def stream_day_mbo(path: str, symbol: str = "ESM6"):
     """Stream MBO events one-at-a-time via a generator.
 
     Uses ``_normalize_mbo`` for column transformation then yields
-    ``L3Event`` objects lazily via ``df.iter_rows()`` — never
-    materialises all Python objects at once.
+    ``L3Event`` objects lazily via ``df.iter_rows()``
 
-    Memory: ~1 GB columnar DataFrame vs ~9 GB list of L3Event objects.
-
-    Yields:
+    Output:
         L3Event: One normalized MBO event per row.
     """
     df = _normalize_mbo(path)
@@ -207,12 +201,4 @@ def stream_day_mbo(path: str, symbol: str = "ESM6"):
 
 
 def load_day_mbo(path: str, symbol: str = "ESM6") -> list[L3Event]:
-    """Load a single day of Databento MBO data into a list of L3Event objects.
-
-    Convenience wrapper around ``stream_day_mbo`` — calls ``list()`` on
-    the generator.  For large files prefer ``stream_day_mbo`` directly
-    to avoid materialising all objects in memory.
-
-    See ``stream_day_mbo`` for parameter documentation.
-    """
     return list(stream_day_mbo(path, symbol=symbol))

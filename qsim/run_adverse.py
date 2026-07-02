@@ -1,22 +1,7 @@
 """Two-stage execution quality model — evaluation with model selection.
 
 Stage 1: Predict P(fill | X) — LR or RF classifier trained on all L2 snapshots.
-Stage 2: Predict P(toxic | fill, X) — same model class as Stage 1's best,
-         trained on the filled subset.
-
-Model selection: if both LR and RF are selected for Stage 1, the model class
-with the higher mean AUC across all fill horizons (on validation) is used
-for Stage 2. This means Stage 2 trains only the winning model.
-
-Q(X) = P(fill | X) × (1 - P(toxic | fill, X))
-
-Why n_filled (fill rate) matters for Stage 2:
-  Stage 2 trains ONLY on rows where filled_{h}ns == 1. The fill rate
-  (n_filled / n_total) tells you the fraction of L2 snapshots that resulted
-  in a fill at horizon h — i.e., Stage 2's effective sample size. When the
-  fill rate is low (e.g., 12% at h=0.1s), Stage 2 learns from a narrow,
-  non-random slice of the L2 state space, filtered by the actual fill process.
-  High fill rate (e.g., 87% at h=5s) means Stage 2 sees nearly all states.
+Stage 2: Predict P(toxic | fill, X) — same model class as Stage 1's best, trained on the filled subset.
 
 Configurable via USE_MODELS env var:
   USE_MODELS=lr      → LR only (default)
@@ -47,10 +32,6 @@ from sklearn.inspection import permutation_importance
 from qsim.dataset import DatasetConfig, build_dataset
 from qsim.models import LR, RF
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-
 _models_env = os.environ.get("USE_MODELS", "lr")
 USE_MODELS = [m.strip() for m in _models_env.split(",")]
 
@@ -67,12 +48,17 @@ adverse_horizons_ns = [10_000_000, 100_000_000, 1_000_000_000]
 # Set RUN_BACKTEST=1 to run, then configure FH/TH for the (fill, adverse) pair
 _RUN_BACKTEST = os.environ.get("RUN_BACKTEST", "0") == "1"
 BT_FH = int(os.environ.get("BT_FH", "1000000000"))          # fill horizon for backtest
-BT_TH = int(os.environ.get("BT_TH", "1000000000"))          # adverse horizon for Δmid
+BT_TH = int(os.environ.get("BT_TH", "1000000000"))          # adverse horizon for delta_mid
 
 bt_output_dir = Path("results/adverse/backtest")
 bt_output_dir.mkdir(parents=True, exist_ok=True)
 
 MODEL_CLASSES = {"lr": LR, "rf": RF}
+
+
+def _fill_rate_str(n: int, total: int) -> str:
+    """Fill count as percentage with absolute: '54.4% (1,594,697/2,929,377)'."""
+    return f"{100.0 * n / total:.1f}% ({n:,}/{total:,})"
 
 
 def safe_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
@@ -91,8 +77,7 @@ def safe_pr_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
 
 
 def bootstrap_auc(y_true: np.ndarray, y_score: np.ndarray, n_boot: int = 200, seed: int = 42) -> tuple[float, float]:
-    """Bootstrap 95% CI for AUC (200 iterations, ~20s for 500K rows)."""
-    roc_auc_score(y_true, y_score)  # warm-up JIT, also confirms 2+ classes
+    roc_auc_score(y_true, y_score)
     rng = np.random.default_rng(seed)
     n = len(y_true)
     aucs = np.empty(n_boot)
@@ -102,11 +87,10 @@ def bootstrap_auc(y_true: np.ndarray, y_score: np.ndarray, n_boot: int = 200, se
     return float(np.nanpercentile(aucs, 2.5)), float(np.nanpercentile(aucs, 97.5))
 
 
-# ===================================================================
-# Load data
-# ===================================================================
+def _ci(b: np.ndarray, ci_lo: float = 2.5, ci_hi: float = 97.5) -> tuple[float, float]:
+    return (float(np.percentile(b, ci_lo)), float(np.percentile(b, ci_hi)))
 
-config = DatasetConfig(data_dir="results/one_day_val", horizons_ns=tuple(fill_horizons_ns))
+config = DatasetConfig(data_dir="data/one_day_val", horizons_ns=tuple(fill_horizons_ns))
 print("Building dataset...", flush=True)
 data = build_dataset(config)
 print(f"Train: {data['train'].shape[0]} rows", flush=True)
@@ -140,11 +124,6 @@ n_total = {
     "test_day_9": len(data["test_day_9"]),
 }
 
-
-# ===================================================================
-# STAGE 1: Fill-probability models — run all selected, pick best
-# ===================================================================
-
 print("\n" + "=" * 70)
 print("STAGE 1: Fill-probability models")
 print("=" * 70)
@@ -169,17 +148,14 @@ for model_name in USE_MODELS:
         m.fit(X_train, y_train)
         stage1_models[model_name][h] = m
 
-        # Train AUC (reference)
         auc_train = safe_auc(y_train, m.predict_proba(X_train))
         brier_train = float(brier_score_loss(y_train, m.predict_proba(X_train)))
 
-        # Validation AUC + CI
         p_val = m.predict_proba(X_val)
         auc_val = safe_auc(y_val, p_val)
         ci_lo, ci_hi = bootstrap_auc(y_val, p_val)
         brier_val = float(brier_score_loss(y_val, p_val))
 
-        # Test day AUCs
         test_aucs = {}
         for day_name in ["test_day_8", "test_day_9"]:
             y_test = data[day_name if day_name.startswith("test") else f"test_{day_name}"][y_col].to_numpy()
@@ -205,7 +181,6 @@ for model_name in USE_MODELS:
     mean_auc = float(np.mean(horizon_aucs))
     print(f"    → Mean val AUC across horizons: {mean_auc:.4f}", flush=True)
 
-# Pick the best Stage 1 model class by mean val AUC across horizons
 s1_df = pl.DataFrame(stage1_results)
 best_s1_model = (
     s1_df.group_by("model")
@@ -222,11 +197,6 @@ if len(USE_MODELS) > 1:
         if row["model"] != best_s1_name:
             print(f"    {row['model'].upper()}: mean val AUC = {row['mean_auc']:.4f}", flush=True)
 print(f"    → Using {best_s1_name.upper()} for Stage 2.", flush=True)
-
-
-# ===================================================================
-# STAGE 2: Toxic-fill models — train only with best Stage 1 class
-# ===================================================================
 
 s2_model_class = MODEL_CLASSES[best_s1_name]
 stage2_models: dict[tuple[int, int], object] = {}
@@ -252,24 +222,20 @@ for h in fill_horizons_ns:
     n_val_filled = val_filled_mask.sum()
     n_test_filled = {k: test_filled_mask[k].sum() for k in ["test_day_8", "test_day_9"]}
 
-    def fill_rate_str(n: int, total: int) -> str:
-        return f"{100.0 * n / total:.1f}% ({n:,}/{total:,})"
-
     for T in adverse_horizons_ns:
         toxic_col = f"toxic_{T}ns"
         print(f"\n  Fill {h/1e9:.1f}s × Adverse {T/1e9:.1e}s")
         print(f"    Fill rate: "
-              f"{fill_rate_str(n_train_filled, n_total['train'])} train, "
-              f"{fill_rate_str(n_val_filled, n_total['val'])} val, "
-              f"{fill_rate_str(n_test_filled['test_day_8'], n_total['test_day_8'])} day8, "
-              f"{fill_rate_str(n_test_filled['test_day_9'], n_total['test_day_9'])} day9",
+              f"{_fill_rate_str(n_train_filled, n_total['train'])} train, "
+              f"{_fill_rate_str(n_val_filled, n_total['val'])} val, "
+              f"{_fill_rate_str(n_test_filled['test_day_8'], n_total['test_day_8'])} day8, "
+              f"{_fill_rate_str(n_test_filled['test_day_9'], n_total['test_day_9'])} day9",
               flush=True)
 
         if n_train_filled < 10:
             print("    SKIP — insufficient filled rows", flush=True)
             continue
 
-        # Build training set: filled rows only
         X_train_filled = X_train[train_filled_mask]
         y_train_toxic = data["train"][toxic_col].to_numpy().astype(int)[train_filled_mask]
         if np.unique(y_train_toxic).size < 2:
@@ -282,13 +248,11 @@ for h in fill_horizons_ns:
         m.fit(X_train_filled, y_train_toxic)
         stage2_models[(h, T)] = m
 
-        # Train metrics
         p_train = m.predict_proba(X_train_filled)
         auc_train = safe_auc(y_train_toxic, p_train)
         brier_train = float(brier_score_loss(y_train_toxic, p_train))
         pr_auc_train = safe_pr_auc(y_train_toxic, p_train)
 
-        # Validation metrics
         X_val_filled = X_val[val_filled_mask]
         y_val_toxic = data["val"][toxic_col].to_numpy().astype(int)[val_filled_mask]
         p_val = m.predict_proba(X_val_filled)
@@ -297,7 +261,6 @@ for h in fill_horizons_ns:
         brier_val = float(brier_score_loss(y_val_toxic, p_val))
         pr_auc_val = safe_pr_auc(y_val_toxic, p_val)
 
-        # Test day metrics
         test_metrics = {}
         for day_name in ["test_day_8", "test_day_9"]:
             if n_test_filled[day_name] < 10:
@@ -336,17 +299,12 @@ for h in fill_horizons_ns:
             "fill_rate_train": 100.0 * n_train_filled / n_total["train"],
         })
 
-
-# ===================================================================
-# Feature importance via permutation importance (model-agnostic)
-# ===================================================================
 print("\n" + "=" * 70)
 print(f"FEATURE IMPORTANCE ({best_s1_name.upper()})")
 print("=" * 70)
 print("(Permutation importance: drop in ROC-AUC when each feature is shuffled)")
 print("(Computed on a random 50K subset of validation data, 5 repeats per feature)")
 
-# Use a random subset of validation data for speed
 rng = np.random.default_rng(42)
 n_subset = min(50000, len(y_val))
 subset_idx = rng.choice(len(y_val), n_subset, replace=False)
@@ -360,7 +318,6 @@ for h in fill_horizons_ns:
     y_sub = data["val"][y_col].to_numpy()[subset_idx]
     X_sub = X_val[subset_idx]
 
-    # Permutation importance using ROC-AUC drop as the metric
     result = permutation_importance(
         m, X_sub, y_sub,
         n_repeats=n_repeats,
@@ -370,7 +327,6 @@ for h in fill_horizons_ns:
     for name, val in zip(feature_cols, result.importances_mean):
         importance_by_feature[name] = importance_by_feature.get(name, 0.0) + val / len(fill_horizons_ns)
 
-# Sort and print top 20
 sorted_imp = sorted(importance_by_feature.items(), key=lambda x: -x[1])
 print(f"\n  Top-20 features by permutation importance (avg across {len(fill_horizons_ns)} horizons):")
 print(f"  {'Feature':<40} {'AUC drop':>10}")
@@ -378,14 +334,12 @@ print(f"  {'-'*40:<40} {'-'*10:>10}")
 for name, val in sorted_imp[:20]:
     print(f"  {name:<40} {val:>10.4f}")
 
-# Save full importance
 imp_df = pl.DataFrame({
     "feature": [x[0] for x in sorted_imp],
     "importance": [x[1] for x in sorted_imp],
 })
 imp_df.write_csv(str(output_dir / "feature_importance.csv"))
 
-# Plot top-20 feature importance
 plt.figure(figsize=(10, 8))
 top_names = [x[0] for x in sorted_imp[:20]][::-1]
 top_vals = [x[1] for x in sorted_imp[:20]][::-1]
@@ -398,10 +352,6 @@ plt.savefig(str(plot_dir / f"feature_importance_{best_s1_name}.png"), dpi=150)
 plt.close()
 print(f"\n  Feature importance plot: {plot_dir}/feature_importance_{best_s1_name}.png")
 
-# ------------------------------------------------------------------
-# Signed LR coefficients (interpretability — direction of each feature)
-# Only available when LR is the best model
-# ------------------------------------------------------------------
 if best_s1_name == "lr":
     print("\n" + "-" * 70)
     print("SIGNED LR COEFFICIENTS")
@@ -411,7 +361,6 @@ if best_s1_name == "lr":
     print("(Negative coefficient = higher feature value → lower P(fill))")
     print("(Averaged across fill horizons)\n")
 
-    # Average signed coefficients across horizons
     coef_by_feature: dict[str, float] = {}
     for h in fill_horizons_ns:
         m = stage1_models["lr"][h]
@@ -430,7 +379,6 @@ if best_s1_name == "lr":
             direction = f"↑ more feature → ↓ P(fill)"
         print(f"  {name:<40} {val:>+8.4f}  {direction:<40}")
 
-    # Also save full coefficient table
     coef_df = pl.DataFrame({
         "feature": [x[0] for x in sorted_coef],
         "signed_coefficient": [x[1] for x in sorted_coef],
@@ -440,9 +388,6 @@ if best_s1_name == "lr":
     print(f"\n  Signed coefficients saved: {output_dir / 'lr_coefficients.csv'}")
 
 
-# ===================================================================
-# Plots: Stage 2 ROC + PR curves
-# ===================================================================
 print("\n" + "=" * 70)
 print("PLOTS")
 print("=" * 70)
@@ -490,7 +435,6 @@ for metric_name, curve_fn, xlabel, ylabel, filename in [
     plt.close()
     print(f"  Stage 2 {metric_name} curves: {plot_dir}/stage2_{filename}_{best_s1_name}.png")
 
-# Per-day AUC comparison for Stage 1 (best model)
 plt.figure(figsize=(10, 5))
 days = ["val", "test_day_8", "test_day_9"]
 x = np.arange(len(days))
@@ -518,10 +462,8 @@ plt.savefig(str(plot_dir / f"per_day_auc_{best_s1_name}.png"), dpi=150)
 plt.close()
 print(f"  Per-day AUC: {plot_dir}/per_day_auc_{best_s1_name}.png")
 
-# ===================================================================
-# DMID BACKTEST (optional, RUN_BACKTEST=1)
-# ===================================================================
 
+# dmid backtesting
 if _RUN_BACKTEST:
     print("\n" + "=" * 70)
     print("DMID BACKTEST")
@@ -531,7 +473,6 @@ if _RUN_BACKTEST:
 
     dmid_col_name = f"dmid_{BT_TH}ns"
 
-    # Combine train + val for maximum training data
     X_train_val = np.concatenate([X_train, X_val])
     fill_col_bt = f"filled_{BT_FH}ns"
     y_fill_bt = np.concatenate([
@@ -543,7 +484,6 @@ if _RUN_BACKTEST:
     if bt_filled_mask.sum() < 100:
         print("  SKIP — insufficient filled rows for backtest", flush=True)
     else:
-        # --- Retrain Stage 1 on train+val ---
         print(f"\n  Stage 1 (fill={BT_FH/1e9:.1f}s):", flush=True)
         bt_m1 = MODEL_CLASSES[best_s1_name]()
         if best_s1_name == "rf":
@@ -552,7 +492,6 @@ if _RUN_BACKTEST:
         auc_s1 = safe_auc(y_fill_bt, bt_m1.predict_proba(X_train_val))
         print(f"    {best_s1_name.upper()} train AUC={auc_s1:.4f}  n={len(y_fill_bt):,}", flush=True)
 
-        # --- Retrain Stage 2 on train+val (filled subset) ---
         print(f"  Stage 2 (adverse={BT_TH/1e9:.1e}s):", flush=True)
         X_train_val_filled = X_train_val[bt_filled_mask]
         y_toxic_bt = np.concatenate([
@@ -571,7 +510,6 @@ if _RUN_BACKTEST:
             print(f"    {best_s1_name.upper()} train AUC={auc_s2:.4f}  n_filled={len(X_train_val_filled):,}",
                   flush=True)
 
-            # --- Compute Q scores on test days ---
             all_rows: list[dict] = []
             for test_key in ["test_day_8", "test_day_9"]:
                 if test_key not in data:
@@ -597,7 +535,6 @@ if _RUN_BACKTEST:
             bt = pl.DataFrame(all_rows)
             print(f"\n  Backtest DataFrame: {len(bt)} rows ({bt['filled'].sum()} filled)", flush=True)
 
-            # --- Quartile analysis ---
             filled_only = bt.filter(pl.col("filled") == 1).with_columns(
                 pl.when(pl.col(dmid_col_name).is_nan()).then(None).otherwise(pl.col(dmid_col_name)).alias(dmid_col_name)
             ).drop_nulls(subset=[dmid_col_name])
@@ -607,7 +544,6 @@ if _RUN_BACKTEST:
                 pl.col("q_score").qcut(4, labels=["Q1 (low)", "Q2", "Q3", "Q4 (high)"]).alias("q_quartile")
             )
 
-            # Fill rate per quartile
             bt_all = bt.with_columns(
                 pl.col("q_score").qcut(4, labels=["Q1 (low)", "Q2", "Q3", "Q4 (high)"]).alias("q_quartile")
             )
@@ -618,7 +554,6 @@ if _RUN_BACKTEST:
             print("\n  Fill rate by quartile:")
             print(fill_rate, flush=True)
 
-            # Realized Δmid by quartile
             realized = filled_only.group_by("q_quartile").agg([
                 pl.col(dmid_col_name).mean().alias("mean_dmid_tq"),
                 pl.col(dmid_col_name).std().alias("std_dmid_tq"),
@@ -627,7 +562,6 @@ if _RUN_BACKTEST:
             print("\n  Realized Δmid (tick_quarters) by quartile:")
             print(realized, flush=True)
 
-            # --- Strategy comparison with stratified bootstrap ---
             dmid_vals_np = filled_only[dmid_col_name].to_numpy()
             q_labels_list = ["Q1 (low)", "Q2", "Q3", "Q4 (high)"]
             q_dmid = [
@@ -636,7 +570,6 @@ if _RUN_BACKTEST:
             ]
             q_n = np.array([len(d) for d in q_dmid])
 
-            # Stratified bootstrap: per-quartile → weighted combinations
             rng = np.random.default_rng(42)
             n_boot = 10000
             boot_by_q = np.zeros((n_boot, 4))
@@ -652,16 +585,11 @@ if _RUN_BACKTEST:
             bot_half_boot = strat_mean(boot_by_q, [0, 1])
             mid_boot = strat_mean(boot_by_q, [1, 2])
 
-            # Bootstrap differences: each strategy minus naive
             n_comparisons = 3  # top-half, bottom-half, Q-middle vs naive
             bonf_alpha = 0.05 / n_comparisons  # per-comparison α after Bonferroni
             bonf_ci_lo = (bonf_alpha / 2) * 100
             bonf_ci_hi = (1 - bonf_alpha / 2) * 100
 
-            def ci(b, ci_lo=2.5, ci_hi=97.5):
-                return (float(np.percentile(b, ci_lo)), float(np.percentile(b, ci_hi)))
-
-            # Differences against naive (positive = improvement)
             mid_diff = mid_boot - naive_boot
             top_diff = top_half_boot - naive_boot
             bot_diff = naive_boot - bot_half_boot  # positive = bottom-half is worse
@@ -675,21 +603,19 @@ if _RUN_BACKTEST:
             top_half_vals = dmid_vals_np[q_vals_bt > q_median_bt]
             bot_half_vals = dmid_vals_np[q_vals_bt <= q_median_bt]
 
-            # Point estimates
             print(f"\n    Point estimates (mean Δmid in tick_quarters):", flush=True)
             print(f"      Naive passive (all fills):       mean={naive_mean:+.3f} tq  "
-                  f"95% CI [{ci(naive_boot)[0]:+.3f}, {ci(naive_boot)[1]:+.3f}]", flush=True)
+                  f"95% CI [{_ci(naive_boot)[0]:+.3f}, {_ci(naive_boot)[1]:+.3f}]", flush=True)
             print(f"      Q-filtered (top half):           mean={top_half_vals.mean():+.3f} tq  "
-                  f"95% CI [{ci(top_half_boot)[0]:+.3f}, {ci(top_half_boot)[1]:+.3f}]", flush=True)
+                  f"95% CI [{_ci(top_half_boot)[0]:+.3f}, {_ci(top_half_boot)[1]:+.3f}]", flush=True)
             print(f"      Q-avoided (bottom half):         mean={bot_half_vals.mean():+.3f} tq  "
-                  f"95% CI [{ci(bot_half_boot)[0]:+.3f}, {ci(bot_half_boot)[1]:+.3f}]", flush=True)
+                  f"95% CI [{_ci(bot_half_boot)[0]:+.3f}, {_ci(bot_half_boot)[1]:+.3f}]", flush=True)
             mid_mean = float(q_dmid[1].mean() * q_n[1] / (q_n[1] + q_n[2])
                              + q_dmid[2].mean() * q_n[2] / (q_n[1] + q_n[2]))
             print(f"      Q-middle (Q2+Q3, excl extremes): mean={mid_mean:+.3f} tq  "
-                  f"95% CI [{ci(mid_boot)[0]:+.3f}, {ci(mid_boot)[1]:+.3f}]  "
+                  f"95% CI [{_ci(mid_boot)[0]:+.3f}, {_ci(mid_boot)[1]:+.3f}]  "
                   f"n={q_n[1] + q_n[2]:,}", flush=True)
 
-            # Differences vs naive with Bonferroni correction
             print(f"\n    Difference vs naive (positive = improvement):", flush=True)
             print(f"      {'Strategy':<35} {'Δ mean':>8} {'95% CI':>20} {'Bonf CI (K=3)':>22} {'Sig?':>6}", flush=True)
             print(f"      {'-'*35:<35} {'-'*8:>8} {'-'*20:>20} {'-'*22:>22} {'-'*6:>6}", flush=True)
@@ -699,8 +625,8 @@ if _RUN_BACKTEST:
                 ("Q-avoided (bottom half, as penalty)", bot_diff),
             ]:
                 d_mean = float(diff_boot.mean())
-                d_ci_lo_95, d_ci_hi_95 = ci(diff_boot, 2.5, 97.5)
-                d_ci_lo_bonf, d_ci_hi_bonf = ci(diff_boot, bonf_ci_lo, bonf_ci_hi)
+                d_ci_lo_95, d_ci_hi_95 = _ci(diff_boot, 2.5, 97.5)
+                d_ci_lo_bonf, d_ci_hi_bonf = _ci(diff_boot, bonf_ci_lo, bonf_ci_hi)
                 sig_95 = "✓" if (d_ci_lo_95 > 0 or d_ci_hi_95 < 0) else "✗"
                 sig_bonf = "✓" if (d_ci_lo_bonf > 0 or d_ci_hi_bonf < 0) else "✗"
                 print(f"      {name:<35} {d_mean:+>8.3f}  "
@@ -709,14 +635,12 @@ if _RUN_BACKTEST:
                       f"{sig_bonf:>6}", flush=True)
             print(f"      (Bonferroni correction: K={n_comparisons}, α_per_comparison={bonf_alpha:.4f})", flush=True)
 
-            # Per-quartile with CIs
             print("\n    Per-quartile breakdown:", flush=True)
             for g, lbl in enumerate(q_labels_list):
-                lo, hi = ci(boot_by_q[:, [g]])
+                lo, hi = _ci(boot_by_q[:, [g]])
                 print(f"    {lbl}: mean={q_dmid[g].mean():+.3f} tq  "
                       f"95% CI [{lo:+.3f}, {hi:+.3f}]  n={q_n[g]:,}", flush=True)
 
-            # Per-day breakdown
             per_day = filled_only.group_by(["day", "q_quartile"]).agg([
                 pl.col(dmid_col_name).mean().alias("mean_dmid_tq"),
                 pl.col(dmid_col_name).count().alias("n_fills"),
@@ -724,7 +648,6 @@ if _RUN_BACKTEST:
             print("\n    Per-day breakdown:")
             print(per_day, flush=True)
 
-            # --- Q3 vs Q4 feature profile ---
             print("\n  Q3 vs Q4 FEATURE PROFILE", flush=True)
             all_q3_feats, all_q4_feats = [], []
             for test_key in ["test_day_8", "test_day_9"]:
@@ -772,28 +695,21 @@ if _RUN_BACKTEST:
                     "diff_q4_minus_q3": diff,
                 }).sort("diff_q4_minus_q3", descending=True)
                 feat_profile.write_csv(str(bt_output_dir / "q3_vs_q4_feature_profile.csv"))
-                # Save top-5 feature names/values for the U-shape plot below
                 top5_idx = [idx for idx in top_feat[:5]]
                 plot_feat_names = [feature_cols[i] for i in top5_idx]
                 plot_q3_vals = [q3_mean[i] for i in top5_idx]
                 plot_q4_vals = [q4_mean[i] for i in top5_idx]
-                plot_has_features = True
-            else:
-                plot_has_features = False
 
-            # --- U-shape quartile plot (uses bootstrap CIs computed above) ---
             plot_path = bt_output_dir / "u_shape_quartile.png"
             fill_rate_vals = fill_rate.sort("q_quartile")["fill_rate"].to_numpy()
 
-            # Prepare data for the two-panel figure
             quartile_labels = q_labels_list
             q_means = np.array([q_dmid[g].mean() for g in range(4)])
-            q_ci_lo = np.array([ci(boot_by_q[:, [g]])[0] for g in range(4)])
-            q_ci_hi = np.array([ci(boot_by_q[:, [g]])[1] for g in range(4)])
+            q_ci_lo = np.array([_ci(boot_by_q[:, [g]])[0] for g in range(4)])
+            q_ci_hi = np.array([_ci(boot_by_q[:, [g]])[1] for g in range(4)])
 
             fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.5))
 
-            # Panel 1: Realized Δmid by quartile with bootstrap 95% CI
             colors_bar = ["#e74c3c", "#f39c12", "#27ae60", "#e74c3c"]
             x = np.arange(4)
             ax1.bar(x, q_means, 0.6, color=colors_bar, edgecolor="white", linewidth=0.5)
@@ -820,43 +736,35 @@ if _RUN_BACKTEST:
             ax1.text(1.0, -0.185, "U-shape", ha="center", fontsize=8.5,
                      color="gray", style="italic")
 
-            # Panel 2: Q3 vs Q4 feature profile (top 5 features)
-            if plot_has_features:
-                # Shorten feature names for display
-                short_names = {
-                    "imbalance_10": "Book imbalance (10-level)",
-                    "ask_ct_00": "Ask order count at touch",
-                    "midprice_delta_100000000ns": "Mid-price Δ last 100ms",
-                    "touch_churn_bid": "Bid churn at touch",
-                    "touch_churn_ask": "Ask churn at touch",
-                    "bid_ct_00": "Bid order count at touch",
-                    "ask_sz_00": "Ask size at touch",
-                    "ask_size_tq": "Ask size at touch",
-                }
-                plot_labels = [short_names.get(n, n) for n in plot_feat_names]
-                y = np.arange(len(plot_feat_names))
-                height = 0.35
-                ax2.barh(y + height/2, plot_q3_vals, height, label="Q3 (best realized)",
-                         color="#27ae60", alpha=0.85)
-                ax2.barh(y - height/2, plot_q4_vals, height, label="Q4 (regressed)",
-                         color="#e74c3c", alpha=0.85)
-                ax2.set_yticks(y)
-                ax2.set_yticklabels(plot_labels, fontsize=9)
-                ax2.set_xlabel("Z-score (mean per quartile)", fontsize=11)
-                ax2.set_title("Q3 vs Q4 — Top Discriminating Features", fontsize=13, fontweight="bold")
-                ax2.axvline(0, color="gray", linestyle="-", alpha=0.3)
-                ax2.legend(fontsize=9, loc="lower right")
-                ax2.grid(axis="x", alpha=0.3)
-            else:
-                ax2.text(0.5, 0.5, "Feature profile not available", ha="center", va="center",
-                         transform=ax2.transAxes, fontsize=12, color="gray")
+            short_names = {
+                "imbalance_10": "Book imbalance (10-level)",
+                "ask_ct_00": "Ask order count at touch",
+                "midprice_delta_100000000ns": "Mid-price Δ last 100ms",
+                "touch_churn_bid": "Bid churn at touch",
+                "touch_churn_ask": "Ask churn at touch",
+                "bid_ct_00": "Bid order count at touch",
+                "ask_sz_00": "Ask size at touch",
+                "ask_size_tq": "Ask size at touch",
+            }
+            plot_labels = [short_names.get(n, n) for n in plot_feat_names]
+            y = np.arange(len(plot_feat_names))
+            height = 0.35
+            ax2.barh(y + height/2, plot_q3_vals, height, label="Q3 (best realized)",
+                     color="#27ae60", alpha=0.85)
+            ax2.barh(y - height/2, plot_q4_vals, height, label="Q4 (regressed)",
+                     color="#e74c3c", alpha=0.85)
+            ax2.set_yticks(y)
+            ax2.set_yticklabels(plot_labels, fontsize=9)
+            ax2.set_xlabel("Z-score (mean per quartile)", fontsize=11)
+            ax2.set_title("Q3 vs Q4 — Top Discriminating Features", fontsize=13, fontweight="bold")
+            ax2.axvline(0, color="gray", linestyle="-", alpha=0.3)
+            ax2.legend(fontsize=9, loc="lower right")
 
             plt.tight_layout()
             plt.savefig(str(plot_path), dpi=200)
             plt.close()
             print(f"  U-shape plot: {plot_path}", flush=True)
 
-            # --- Save backtest results ---
             fill_rate.write_csv(str(bt_output_dir / "fill_rate_by_quartile.csv"))
             realized.write_csv(str(bt_output_dir / "realized_dmid_by_quartile.csv"))
             per_day.write_csv(str(bt_output_dir / "per_day_breakdown.csv"))
@@ -868,14 +776,11 @@ if _RUN_BACKTEST:
                 f.write(f"Q-middle (Q2+Q3, excl extremes): mean={mid_mean:+.3f} tq\n\n")
                 f.write("Quartile breakdown:\n")
                 for g, lbl in enumerate(q_labels_list):
-                    lo, hi = ci(boot_by_q[:, [g]])
+                    lo, hi = _ci(boot_by_q[:, [g]])
                     f.write(f"  {lbl}: mean={q_dmid[g].mean():+.3f} tq "
                             f"95% CI [{lo:+.3f}, {hi:+.3f}] n={q_n[g]:,}\n")
             print(f"\n  Backtest results saved to {bt_output_dir}/", flush=True)
-
-# ===================================================================
-# Summary table
-# ===================================================================
+            
 print("\n" + "=" * 70)
 print("SUMMARY")
 print("=" * 70)
@@ -909,7 +814,7 @@ if len(s2_df) > 0:
               f"{row['fill_rate_val']:>9.1f}%",
               flush=True)
 
-# Save metrics (separate CSVs — Stage 1 and Stage 2 have different columns)
+
 s1_df.write_csv(str(output_dir / "metrics_stage1.csv"))
 s2_df.write_csv(str(output_dir / "metrics_stage2.csv"))
 print(f"\nStage 1 metrics: {output_dir / 'metrics_stage1.csv'}", flush=True)

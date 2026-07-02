@@ -1,8 +1,6 @@
 """Dataset construction for time-based supervised learning.
 
-Builds feature matrices and target vectors from aligned L3/L2 data.
-Targets are binary indicators: "did a fill occur within horizon_ns?"
-for each time-horizon bucket (100 ms, 1 s, 5 s).
+Builds feature matrices and target vectors from L3/L2 data.
 """
 
 from dataclasses import dataclass
@@ -14,7 +12,7 @@ from qsim.l3_recon import FillLabel
 
 @dataclass(frozen=True)
 class DatasetConfig:
-    data_dir: str = "results/one_day_val"
+    data_dir: str = "data/one_day_val"
     horizons_ns: tuple[int, ...] = (100_000_000, 1_000_000_000, 5_000_000_000)
     n_train_days: int = 6
     n_val_days: int = 1
@@ -23,8 +21,6 @@ class DatasetConfig:
 
 def build_dataset(config: DatasetConfig) -> dict[str, pl.DataFrame]:
     """Build walk-forward train/val/test DataFrames from per-day Parquet files.
-
-    Returns dict with keys: 'train', 'val', 'test_day_8', 'test_day_9', 'test_day_10'.
     """
     # 1. Load and concatenate per-day Parquet files
     all_days = []

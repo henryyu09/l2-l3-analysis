@@ -1,20 +1,4 @@
 """L3 (MBO) order book reconstruction and L2 snapshot generation.
-
-This module is the heart of the data pipeline. It reconstructs the full
-order book state from sequential MBO events (ADD, MODIFY, CANCEL, TRADE,
-FILL, CLEAR_BOOK), then derives L2 (MBP-10-like) snapshots for feature
-extraction and tracks FIFO queue positions for fill-probability labels.
-
-The ``Book`` class implements the order-tracking state machine from
-Databento's Order Tracking example. The core semantics:
-
-* Orders are stored in a FIFO queue per price level (CME Globex matching).
-* On MODIFY: an order **loses its queue priority** if its price changes
-  or its size increases (the timestamp is updated to the current time,
-  moving it to the back of the queue). This is the critical domain rule
-  from the Databento docs.
-* ``F_LAST`` in the flags bitfield marks the last message in an event
-  sequence — the correct moment to snapshot the book for L2 feature rows.
 """
 
 from typing import Optional
@@ -63,14 +47,6 @@ class FillLabel:
     
 class RollingEventTracker:
     """Tracks aggregate event counts per (side, price) for L2 features.
-
-    Raises:
-        NotImplementedError: _description_
-        NotImplementedError: _description_
-        NotImplementedError: _description_
-
-    Returns:
-        _type_: _description_
     """
     def __init__(self, window_ns: int = 1_000_000_000):
         self.window_ns = window_ns
@@ -121,14 +97,6 @@ class Book:
 
     Maintains per-order state across all price levels and sides.
     Can generate L2 (MBP-10) snapshots for downstream feature extraction.
-
-    **MODIFY queue-priority rule** (from Databento Order Tracking example):
-    If a MODIFY changes the price or increases the size, the order loses
-    its FIFO priority and is moved to the back of the queue.
-
-    This is the primary runtime data structure. Every downstream label
-    (queue position, fill probability) and every L2 feature (spread,
-    imbalance, microprice) depends on its correctness.
     """
 
     def __init__(self) -> None:
@@ -148,14 +116,10 @@ class Book:
         """Process a single MBO event and update book state.
 
         Handles ADD, CANCEL, MODIFY, TRADE, FILL, CLEAR_BOOK.
-
         MODIFY semantics (from Databento Order Tracking):
         If the price changes or size increases, the order loses priority
         — its timestamp is updated to the event timestamp, moving it to
         the back of the FIFO queue.
-
-        Args:
-            event: Normalized L3 event from ``load_day_mbo``.
         """
         if event.action == "ADD":
             state = OrderState(
@@ -221,9 +185,6 @@ class Book:
     def snapshot(self, levels: int = 10, timestamp_ns: int | None = None) -> dict:
         """Generate an L2 (MBP-10) snapshot from current book state.
 
-        Returns aggregate bid/ask prices and sizes for the top N levels,
-        matching the structure expected by ``l2_features.extract_features``.
-
         Args:
             levels: Number of price levels to include on each side (default 10).
 
@@ -252,7 +213,6 @@ class Book:
 
     def queue_position(self, order_id: str) -> int | None:
         """Get cumulative quantity ahead of a specific order in the FIFO queue.
-
         0 = front of queue (first to fill). Returns the sum of quantities of all orders ahead of this order at the same price level.
 
         Args:
@@ -401,54 +361,3 @@ def compute_removed_qty(event: L3Event, book: Book) -> int:
         # CME sends subsequent MODIFY/CANCEL after TRADE/FILL events
         return 0
     return 0
-
-
-def estimate_queue_position(
-    queue: "pl.DataFrame",
-    order_id: str,
-    timestamp_ns: int,
-) -> Optional[int]:
-    """Estimate the queue position of a specific order at a given time.
-
-    Convenience wrapper around ``Book.queue_position()`` for queries
-    against pre-computed queue reconstructions.
-
-    Parameters
-    ----------
-    queue : pl.DataFrame
-        Output of ``reconstruct_queue``.
-    order_id : str
-        The order of interest.
-    timestamp_ns : int
-        Query time in nanoseconds since epoch.
-
-    Returns
-    -------
-    int or None
-        Estimated position (0 = first), or None if the order is not found.
-    """
-    raise NotImplementedError("estimate_queue_position not implemented yet")
-
-
-def compute_queue_imbalance(
-    mbo: "pl.DataFrame",
-    window_ns: int = 100_000_000,
-) -> "pl.LazyFrame":
-    """Compute cumulative queue-imbalance ratio over a rolling window.
-
-    Queue imbalance = (bid_volume - ask_volume) / (bid_volume + ask_volume)
-    at each price level.
-
-    Parameters
-    ----------
-    mbo : pl.DataFrame
-        Full-day MBO data.
-    window_ns : int
-        Rolling window in nanoseconds (default 100 ms).
-
-    Returns
-    -------
-    pl.LazyFrame
-        Time series of queue-imbalance values.
-    """
-    raise NotImplementedError("compute_queue_imbalance not implemented yet")

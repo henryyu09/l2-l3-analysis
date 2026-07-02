@@ -29,7 +29,7 @@ DATES = [
 ]
 # DATES = ["20260607"]
 DIR = Path("data/GLBX-20260615-X8CTJLESUP")
-OUT_DIR = Path("results/one_day_val")
+OUT_DIR = Path("data/one_day_val")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Fill-prediction horizons: how long are we willing to wait for a fill?

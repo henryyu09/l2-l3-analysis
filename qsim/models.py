@@ -1,7 +1,4 @@
 """Model training and inference for fill-probability prediction.
-
-Uses scikit-learn classifiers (LogisticRegression, RandomForest).
-Each horizon_ns gets its own model.
 """
 
 from sklearn.linear_model import LogisticRegression
@@ -12,7 +9,6 @@ import polars as pl
 import numpy as np
 
 class NaiveBaseline:
-    """Predicts fill if qty available at touch."""
     def fit(self, X, y):
         self.fill_rate = float(np.mean(y))
     
