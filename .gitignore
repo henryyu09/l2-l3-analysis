@@ -1,0 +1,30 @@
+# Virtual environments
+l2/
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Test & coverage artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Output directories
+results/
+
+# Editor / OS
+.DS_Store
+*.swp
+*.swo
+.omo
+data
+.vscode
+docs
+output
+resume_faangpath.tex
+test.py
+opencode.json

@@ -1,0 +1,30 @@
+[project]
+name = "qsim"
+version = "0.1.0"
+description = "L2 market simulator for CME ES futures — queue position and time-based fill probability."
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "polars",
+    "scikit-learn",
+    "databento",
+    "pyarrow",
+    "sortedcontainers",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "jupyter",
+    "matplotlib",
+    "pybind11",
+]
+
+[tool.setuptools.packages.find]
+include = ["qsim*"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

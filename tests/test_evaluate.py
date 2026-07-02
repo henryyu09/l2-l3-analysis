@@ -1,0 +1,212 @@
+"""Tests for qsim.evaluate — model evaluation metrics and per-day analysis."""
+
+import numpy as np
+import polars as pl
+import pytest
+
+from qsim.evaluate import (
+    evaluate_model,
+    evaluate_per_day,
+    error_analysis,
+    plot_roc_curves,
+    plot_calibration_curves,
+    plot_per_day_auc,
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+class _DummyModel:
+    """Minimal model stub that returns fixed probabilities."""
+    def __init__(self, probs=None):
+        self._probs = probs
+
+    def predict_proba(self, X):
+        if self._probs is not None:
+            return np.full(len(X), self._probs)
+        return np.full(len(X), 0.5)
+
+
+# ===========================================================================
+# evaluate_model
+# ===========================================================================
+
+
+def test_evaluate_model_perfect_auc():
+    """Perfect predictions yield AUC = 1.0."""
+    y_true = np.array([0, 0, 1, 1])
+    y_pred = np.array([0.0, 0.0, 1.0, 1.0])
+    result = evaluate_model(y_true, y_pred, model_name="perfect")
+    assert result["auc"] == 1.0
+    assert result["brier"] == 0.0
+
+
+def test_evaluate_model_random_auc():
+    """Random predictions yield AUC ≈ 0.5."""
+    rng = np.random.RandomState(42)
+    y_true = rng.randint(0, 2, 1000)
+    y_pred = rng.rand(1000)
+    result = evaluate_model(y_true, y_pred, model_name="random")
+    assert result["auc"] == pytest.approx(0.5, abs=0.05)
+    assert 0.2 <= result["brier"] <= 0.35  # Brier ≈ variance of random preds
+
+
+def test_evaluate_model_output_keys():
+    """Result dict has all expected metric keys."""
+    y_true = np.array([0, 0, 1, 1])
+    y_pred = np.array([0.1, 0.2, 0.8, 0.9])
+    result = evaluate_model(y_true, y_pred, model_name="test")
+    expected_keys = {"model", "auc", "brier", "precision_at_10pct_recall",
+                     "calibration_slope", "calibration_intercept"}
+    assert set(result.keys()) == expected_keys
+
+
+def test_evaluate_model_auc_range():
+    """AUC is always between 0.0 and 1.0."""
+    rng = np.random.RandomState(42)
+    for _ in range(10):
+        y_true = rng.randint(0, 2, 200)
+        y_pred = rng.rand(200)
+        result = evaluate_model(y_true, y_pred)
+        assert 0.0 <= result["auc"] <= 1.0
+
+
+def test_evaluate_model_brier_range():
+    """Brier score is always between 0.0 and 1.0."""
+    rng = np.random.RandomState(42)
+    for _ in range(10):
+        y_true = rng.randint(0, 2, 200)
+        y_pred = rng.rand(200)
+        result = evaluate_model(y_true, y_pred)
+        assert 0.0 <= result["brier"] <= 1.0
+
+
+def test_evaluate_model_single_class():
+    """Single-class targets return NaN metrics."""
+    y_true = np.zeros(100)
+    y_pred = np.random.rand(100)
+    result = evaluate_model(y_true, y_pred)
+    assert np.isnan(result["auc"])
+    assert np.isnan(result["brier"])
+    assert np.isnan(result["precision_at_10pct_recall"])
+
+
+def test_evaluate_model_calibration():
+    """Calibration slope and intercept are computed (not NaN) for varied data."""
+    y_true = np.array([0, 0, 0, 1, 1, 1])
+    y_pred = np.array([0.1, 0.2, 0.3, 0.7, 0.8, 0.9])
+    result = evaluate_model(y_true, y_pred)
+    assert not np.isnan(result["calibration_slope"])
+    assert not np.isnan(result["calibration_intercept"])
+
+
+# ===========================================================================
+# evaluate_per_day
+# ===========================================================================
+
+
+def test_evaluate_per_day_basic():
+    """Per-day evaluation returns a result for each test day."""
+    # Create test data: one day with 100 samples, one with 50
+    rng = np.random.RandomState(42)
+    feature_cols = ["spread_tq", "bid_size_tq"]
+    day1 = pl.DataFrame({
+        "spread_tq": rng.rand(100).tolist(),
+        "bid_size_tq": rng.rand(100).tolist(),
+        "filled_100000000ns": (rng.rand(100) > 0.5).astype(int).tolist(),
+        "timestamp_ns": list(range(100)),
+    })
+    day2 = pl.DataFrame({
+        "spread_tq": rng.rand(50).tolist(),
+        "bid_size_tq": rng.rand(50).tolist(),
+        "filled_100000000ns": (rng.rand(50) > 0.5).astype(int).tolist(),
+        "timestamp_ns": list(range(100, 150)),
+    })
+    test_days = {"test_day_8": day1, "test_day_9": day2}
+    model = _DummyModel(probs=0.5)
+    results = evaluate_per_day(model, test_days, horizon_ns=100_000_000, model_name="dummy")
+    assert "test_day_8" in results
+    assert "test_day_9" in results
+    assert results["test_day_8"]["model"] == "dummy"
+    assert results["test_day_9"]["model"] == "dummy"
+
+
+# ===========================================================================
+# error_analysis
+# ===========================================================================
+
+
+def test_error_analysis_basic():
+    """error_analysis returns a DataFrame with one row per (feature, quartile)."""
+    rng = np.random.RandomState(42)
+    y_true = rng.randint(0, 2, 200)
+    y_pred = rng.rand(200)
+    features = pl.DataFrame({
+        "spread_tq": rng.rand(200).tolist(),
+        "bid_size_tq": rng.rand(200).tolist(),
+    })
+    result = error_analysis(y_true, y_pred, features, output_path="/tmp/test_error_analysis.csv")
+    assert isinstance(result, pl.DataFrame)
+    assert len(result) > 0
+    assert "feature" in result.columns
+    assert "quartile" in result.columns
+    assert "auc" in result.columns
+    assert "mean_abs_error" in result.columns
+
+
+def test_error_analysis_constant_feature():
+    """Constant features are skipped (no rows for them)."""
+    y_true = np.array([0, 0, 1, 1])
+    y_pred = np.array([0.1, 0.2, 0.8, 0.9])
+    features = pl.DataFrame({
+        "constant_col": [1.0, 1.0, 1.0, 1.0],
+        "normal_col": [1.0, 2.0, 3.0, 4.0],
+    })
+    result = error_analysis(y_true, y_pred, features, output_path="/tmp/test_const_feat.csv")
+    assert isinstance(result, pl.DataFrame)
+
+
+def test_error_analysis_handles_small_quantile():
+    """Small quartile bins (<10 samples) are skipped."""
+    y_true = np.array([0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1])
+    y_pred = np.array([0.1, 0.2, 0.8, 0.9, 0.1, 0.2, 0.8, 0.9, 0.1, 0.2, 0.8, 0.9])
+    features = pl.DataFrame({"feat": list(range(12))})
+    result = error_analysis(y_true, y_pred, features, output_path="/tmp/test_small_q.csv")
+    assert isinstance(result, pl.DataFrame)
+    if result.height > 0:
+        assert "feature" in result.columns
+
+
+# ===========================================================================
+# Plotting functions (smoke tests — just check they don't crash)
+# ===========================================================================
+
+
+def test_plot_roc_curves(tmp_path):
+    y_true = np.array([0, 0, 1, 1])
+    y_pred_by_model = {"test_model": np.array([0.1, 0.2, 0.8, 0.9])}
+    results = {"test_model": {"auc": 1.0}}
+    out = str(tmp_path / "roc.png")
+    # Should not raise
+    plot_roc_curves(results, y_true, y_pred_by_model, out)
+    assert (tmp_path / "roc.png").exists()
+
+
+def test_plot_calibration_curves(tmp_path):
+    y_true = np.array([0, 0, 1, 1])
+    y_pred_by_model = {"test_model": np.array([0.1, 0.2, 0.8, 0.9])}
+    out = str(tmp_path / "calibration.png")
+    plot_calibration_curves(y_true, y_pred_by_model, out)
+    assert (tmp_path / "calibration.png").exists()
+
+
+def test_plot_per_day_auc(tmp_path):
+    per_day = {
+        "test_day_8_test_model": {"model": "test_model", "auc": 0.6},
+        "test_day_9_test_model": {"model": "test_model", "auc": 0.7},
+    }
+    out = str(tmp_path / "per_day_auc.png")
+    plot_per_day_auc(per_day, out)
+    assert (tmp_path / "per_day_auc.png").exists()

@@ -1,0 +1,13 @@
+numpy
+polars
+scikit-learn
+databento
+pyarrow
+sortedcontainers
+
+[dev]
+pytest
+pytest-cov
+jupyter
+matplotlib
+pybind11
