@@ -210,3 +210,30 @@ def test_plot_per_day_auc(tmp_path):
     out = str(tmp_path / "per_day_auc.png")
     plot_per_day_auc(per_day, out)
     assert (tmp_path / "per_day_auc.png").exists()
+
+
+def test_evaluate_per_day_default_excludes_session_and_label_cols():
+    # Default feature selection must match training: no side,
+    # trading_day, is_sunday_evening, toxic, or dmid columns.
+    captured = {}
+
+    class _RecordingModel:
+        def predict_proba(self, X):
+            captured["n_cols"] = X.shape[1]
+            return np.full(len(X), 0.5)
+
+    rng = np.random.RandomState(42)
+    df = pl.DataFrame({
+        "spread_tq": rng.rand(10).tolist(),
+        "bid_size_tq": rng.rand(10).tolist(),
+        "filled_100000000ns": (rng.rand(10) > 0.5).astype(int).tolist(),
+        "timestamp_ns": list(range(10)),
+        "day_index": [8] * 10,
+        "side": ["BID"] * 10,
+        "trading_day": [20260609] * 10,
+        "is_sunday_evening": [0] * 10,
+        "toxic_10000000ns": [0] * 10,
+        "dmid_10000000ns": [0.0] * 10,
+    })
+    evaluate_per_day(_RecordingModel(), {"d": df}, horizon_ns=100_000_000, model_name="rec")
+    assert captured["n_cols"] == 2

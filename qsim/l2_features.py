@@ -80,12 +80,17 @@ def extract_features(
         )
     
     vol_rows = _horizon_to_rows(5_000_000_000, snapshots)
-    df = df.with_columns(
-        pl.col("midprice_tq")
-        .diff()
-        .rolling_std(window_size=vol_rows, min_samples=2)
-        .alias("volatility_5s"),
-    )
+    if vol_rows >= 2:
+        df = df.with_columns(
+            pl.col("midprice_tq")
+            .diff()
+            .rolling_std(window_size=vol_rows, min_samples=2)
+            .alias("volatility_5s"),
+        )
+    else:
+        # A one-row window cannot supply two samples. Emit null
+        # instead of raising, so sparse slices keep a fixed schema.
+        df = df.with_columns(pl.lit(None, dtype=pl.Float64).alias("volatility_5s"))
 
     touch_window_rows = _horizon_to_rows(1_000_000_000, snapshots)
     for side, sz_col in [("bid", "bid_sz_00"), ("ask", "ask_sz_00")]:

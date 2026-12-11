@@ -29,7 +29,13 @@ import matplotlib.pyplot as plt
 from sklearn.metrics import roc_auc_score, brier_score_loss, average_precision_score, roc_curve, precision_recall_curve
 from sklearn.inspection import permutation_importance
 
-from qsim.dataset import DatasetConfig, build_dataset
+from qsim.dataset import (
+    DatasetConfig,
+    build_dataset,
+    masked_int_values,
+    side_adjusted_markout,
+    stage2_val_metrics,
+)
 from qsim.models import LR, RF
 
 _models_env = os.environ.get("USE_MODELS", "lr")
@@ -100,7 +106,7 @@ for k in sorted(data):
         print(f"  {k}: {data[k].shape[0]} rows", flush=True)
 
 # Feature columns: skip timestamps, day_index, fill labels, toxic labels, dmid
-skip_cols = {"timestamp_ns", "day_index"}
+skip_cols = {"timestamp_ns", "day_index", "side", "trading_day", "is_sunday_evening"}
 for h in fill_horizons_ns:
     skip_cols.add(f"filled_{h}ns")
 for T in adverse_horizons_ns:
@@ -217,6 +223,14 @@ for h in fill_horizons_ns:
         "test_day_8": data["test_day_8"][fill_col].to_numpy().astype(bool),
         "test_day_9": data["test_day_9"][fill_col].to_numpy().astype(bool),
     }
+    # Stage 2 uses filled rows with a non-null toxic outcome only.
+    # Censored filled rows are excluded per adverse horizon and
+    # counted in the printout below. Per-horizon masks are built
+    # inside the adverse loop. Base masks stay unfiltered so each
+    # adverse horizon derives its own usable mask.
+    train_filled_base = train_filled_mask.copy()
+    val_filled_base = val_filled_mask.copy()
+    test_filled_base = {k: v.copy() for k, v in test_filled_mask.items()}
 
     n_train_filled = train_filled_mask.sum()
     n_val_filled = val_filled_mask.sum()
@@ -232,12 +246,36 @@ for h in fill_horizons_ns:
               f"{_fill_rate_str(n_test_filled['test_day_9'], n_total['test_day_9'])} day9",
               flush=True)
 
+        train_toxic_col = data["train"][toxic_col]
+        train_censored_mask = train_filled_base & train_toxic_col.is_null().to_numpy()
+        val_censored_mask = val_filled_base & data["val"][toxic_col].is_null().to_numpy()
+        test_censored_mask = {
+            k: test_filled_base[k] & data[k][toxic_col].is_null().to_numpy()
+            for k in test_filled_base
+        }
+        print(
+            f"    Censored filled excluded: {int(train_censored_mask.sum())} train, "
+            f"{int(val_censored_mask.sum())} val, "
+            f"{int(test_censored_mask['test_day_8'].sum())} day8, "
+            f"{int(test_censored_mask['test_day_9'].sum())} day9",
+            flush=True,
+        )
+        train_filled_mask = train_filled_base & ~train_censored_mask
+        val_filled_mask = val_filled_base & ~val_censored_mask
+        test_filled_mask = {
+            k: test_filled_base[k] & ~test_censored_mask[k]
+            for k in test_filled_base
+        }
+        n_train_filled = int(train_filled_mask.sum())
+        n_val_filled = int(val_filled_mask.sum())
+        n_test_filled = {k: int(v.sum()) for k, v in test_filled_mask.items()}
+
         if n_train_filled < 10:
-            print("    SKIP — insufficient filled rows", flush=True)
+            print("    SKIP - insufficient usable filled rows", flush=True)
             continue
 
         X_train_filled = X_train[train_filled_mask]
-        y_train_toxic = data["train"][toxic_col].to_numpy().astype(int)[train_filled_mask]
+        y_train_toxic = masked_int_values(data["train"][toxic_col], train_filled_mask)
         if np.unique(y_train_toxic).size < 2:
             print("    SKIP — no toxic variation", flush=True)
             continue
@@ -254,12 +292,19 @@ for h in fill_horizons_ns:
         pr_auc_train = safe_pr_auc(y_train_toxic, p_train)
 
         X_val_filled = X_val[val_filled_mask]
-        y_val_toxic = data["val"][toxic_col].to_numpy().astype(int)[val_filled_mask]
-        p_val = m.predict_proba(X_val_filled)
-        auc_val = safe_auc(y_val_toxic, p_val)
-        ci_lo, ci_hi = bootstrap_auc(y_val_toxic, p_val)
-        brier_val = float(brier_score_loss(y_val_toxic, p_val))
-        pr_auc_val = safe_pr_auc(y_val_toxic, p_val)
+        y_val_toxic = masked_int_values(data["val"][toxic_col], val_filled_mask)
+        if len(y_val_toxic) == 0:
+            print(
+                "    SKIP validation metrics - no usable validation rows "
+                f"(censored val filled: {int(val_censored_mask.sum())})",
+                flush=True,
+            )
+        val_metrics = stage2_val_metrics(m, X_val_filled, y_val_toxic)
+        auc_val = val_metrics["auc_val"]
+        ci_lo = val_metrics["auc_ci_lo"]
+        ci_hi = val_metrics["auc_ci_hi"]
+        brier_val = val_metrics["brier_val"]
+        pr_auc_val = val_metrics["pr_auc_val"]
 
         test_metrics = {}
         for day_name in ["test_day_8", "test_day_9"]:
@@ -267,7 +312,7 @@ for h in fill_horizons_ns:
                 test_metrics[day_name] = {"auc": float("nan"), "pr_auc": float("nan"), "brier": float("nan")}
                 continue
             X_t = X_test[day_name][test_filled_mask[day_name]]
-            y_t = data[day_name][toxic_col].to_numpy().astype(int)[test_filled_mask[day_name]]
+            y_t = masked_int_values(data[day_name][toxic_col], test_filled_mask[day_name])
             if np.unique(y_t).size < 2:
                 test_metrics[day_name] = {"auc": float("nan"), "pr_auc": float("nan"), "brier": float("nan")}
                 continue
@@ -406,11 +451,11 @@ for metric_name, curve_fn, xlabel, ylabel, filename in [
             if (h, T) not in stage2_models:
                 continue
             m = stage2_models[(h, T)]
-            val_filled = data["val"][f"filled_{h}ns"].to_numpy().astype(bool)
-            y_true = data["val"][f"toxic_{T}ns"].to_numpy().astype(int)[val_filled]
-            y_pred = m.predict_proba(X_val[val_filled])
+            val_filled = data["val"][f"filled_{h}ns"].to_numpy().astype(bool) & data["val"][f"toxic_{T}ns"].is_not_null().to_numpy()
+            y_true = masked_int_values(data["val"][f"toxic_{T}ns"], val_filled)
             if np.unique(y_true).size < 2:
                 continue
+            y_pred = m.predict_proba(X_val[val_filled])
             if metric_name == "ROC":
                 x_vals, y_vals, _ = curve_fn(y_true, y_pred)
                 score = safe_auc(y_true, y_pred)
@@ -472,6 +517,9 @@ if _RUN_BACKTEST:
     print(f"Retraining on train+val combined for max data...", flush=True)
 
     dmid_col_name = f"dmid_{BT_TH}ns"
+    # Side-adjusted markout: positive means favorable on both sides.
+    # Raw dmid pooling across sides is not used for comparisons.
+    adj_dmid_col_name = f"adj_{dmid_col_name}"
 
     X_train_val = np.concatenate([X_train, X_val])
     fill_col_bt = f"filled_{BT_FH}ns"
@@ -493,11 +541,15 @@ if _RUN_BACKTEST:
         print(f"    {best_s1_name.upper()} train AUC={auc_s1:.4f}  n={len(y_fill_bt):,}", flush=True)
 
         print(f"  Stage 2 (adverse={BT_TH/1e9:.1e}s):", flush=True)
+        toxic_bt_all = np.concatenate([
+            data["train"][f"toxic_{BT_TH}ns"].fill_null(-1).to_numpy().astype(int),
+            data["val"][f"toxic_{BT_TH}ns"].fill_null(-1).to_numpy().astype(int),
+        ])
+        bt_censored_count = int((bt_filled_mask & (toxic_bt_all < 0)).sum())
+        print(f"    Censored filled excluded from backtest Stage 2: {bt_censored_count}", flush=True)
+        bt_filled_mask = bt_filled_mask & (toxic_bt_all >= 0)
         X_train_val_filled = X_train_val[bt_filled_mask]
-        y_toxic_bt = np.concatenate([
-            data["train"][f"toxic_{BT_TH}ns"].to_numpy().astype(int),
-            data["val"][f"toxic_{BT_TH}ns"].to_numpy().astype(int),
-        ])[bt_filled_mask]
+        y_toxic_bt = toxic_bt_all[bt_filled_mask]
 
         if np.unique(y_toxic_bt).size < 2:
             print("    SKIP — no toxic variation", flush=True)
@@ -524,20 +576,24 @@ if _RUN_BACKTEST:
 
                 filled = td[fill_col_bt].to_numpy().astype(bool)
                 dmid_vals = td[dmid_col_name].to_numpy() if dmid_col_name in td.columns else np.full(len(td), np.nan)
+                side_vals = td["side"].to_list() if "side" in td.columns else ["BID"] * len(td)
+                adj_vals = side_adjusted_markout(dmid_vals, side_vals)
 
                 for i in range(len(td)):
                     all_rows.append({
                         "day": day_idx, "timestamp_ns": td["timestamp_ns"][i],
                         "q_score": q_scores[i], "filled": int(filled[i]),
+                        "side": side_vals[i],
                         dmid_col_name: dmid_vals[i],
+                        adj_dmid_col_name: adj_vals[i],
                     })
 
             bt = pl.DataFrame(all_rows)
             print(f"\n  Backtest DataFrame: {len(bt)} rows ({bt['filled'].sum()} filled)", flush=True)
 
             filled_only = bt.filter(pl.col("filled") == 1).with_columns(
-                pl.when(pl.col(dmid_col_name).is_nan()).then(None).otherwise(pl.col(dmid_col_name)).alias(dmid_col_name)
-            ).drop_nulls(subset=[dmid_col_name])
+                pl.when(pl.col(adj_dmid_col_name).is_nan()).then(None).otherwise(pl.col(adj_dmid_col_name)).alias(adj_dmid_col_name)
+            ).drop_nulls(subset=[adj_dmid_col_name])
             print(f"  Filled rows with dmid: {len(filled_only)}", flush=True)
 
             filled_only = filled_only.with_columns(
@@ -555,17 +611,23 @@ if _RUN_BACKTEST:
             print(fill_rate, flush=True)
 
             realized = filled_only.group_by("q_quartile").agg([
-                pl.col(dmid_col_name).mean().alias("mean_dmid_tq"),
-                pl.col(dmid_col_name).std().alias("std_dmid_tq"),
-                pl.col(dmid_col_name).count().alias("n_fills"),
+                pl.col(adj_dmid_col_name).mean().alias("mean_adj_dmid_tq"),
+                pl.col(adj_dmid_col_name).std().alias("std_adj_dmid_tq"),
+                pl.col(adj_dmid_col_name).count().alias("n_fills"),
             ]).sort("q_quartile")
-            print("\n  Realized Δmid (tick_quarters) by quartile:")
+            print("\n  Realized side-adjusted Δmid (tick_quarters, positive = favorable) by quartile:")
             print(realized, flush=True)
+            per_side = filled_only.group_by(["side", "q_quartile"]).agg([
+                pl.col(adj_dmid_col_name).mean().alias("mean_adj_dmid_tq"),
+                pl.col(adj_dmid_col_name).count().alias("n_fills"),
+            ]).sort(["side", "q_quartile"])
+            print("\n  Per-side realized side-adjusted Δmid by quartile:")
+            print(per_side, flush=True)
 
-            dmid_vals_np = filled_only[dmid_col_name].to_numpy()
+            dmid_vals_np = filled_only[adj_dmid_col_name].to_numpy()
             q_labels_list = ["Q1 (low)", "Q2", "Q3", "Q4 (high)"]
             q_dmid = [
-                filled_only.filter(pl.col("q_quartile") == lbl)[dmid_col_name].to_numpy()
+                filled_only.filter(pl.col("q_quartile") == lbl)[adj_dmid_col_name].to_numpy()
                 for lbl in q_labels_list
             ]
             q_n = np.array([len(d) for d in q_dmid])
@@ -603,7 +665,7 @@ if _RUN_BACKTEST:
             top_half_vals = dmid_vals_np[q_vals_bt > q_median_bt]
             bot_half_vals = dmid_vals_np[q_vals_bt <= q_median_bt]
 
-            print(f"\n    Point estimates (mean Δmid in tick_quarters):", flush=True)
+            print(f"\n    Point estimates (mean side-adjusted Δmid in tick_quarters, positive = favorable):", flush=True)
             print(f"      Naive passive (all fills):       mean={naive_mean:+.3f} tq  "
                   f"95% CI [{_ci(naive_boot)[0]:+.3f}, {_ci(naive_boot)[1]:+.3f}]", flush=True)
             print(f"      Q-filtered (top half):           mean={top_half_vals.mean():+.3f} tq  "
@@ -642,8 +704,8 @@ if _RUN_BACKTEST:
                       f"95% CI [{lo:+.3f}, {hi:+.3f}]  n={q_n[g]:,}", flush=True)
 
             per_day = filled_only.group_by(["day", "q_quartile"]).agg([
-                pl.col(dmid_col_name).mean().alias("mean_dmid_tq"),
-                pl.col(dmid_col_name).count().alias("n_fills"),
+                pl.col(adj_dmid_col_name).mean().alias("mean_adj_dmid_tq"),
+                pl.col(adj_dmid_col_name).count().alias("n_fills"),
             ]).sort(["day", "q_quartile"])
             print("\n    Per-day breakdown:")
             print(per_day, flush=True)
@@ -719,8 +781,8 @@ if _RUN_BACKTEST:
             ax1.axhline(0, color="gray", linestyle="-", alpha=0.3)
             ax1.set_xticks(x)
             ax1.set_xticklabels(quartile_labels, fontsize=11)
-            ax1.set_ylabel("Mean Δmid (tick_quarters)", fontsize=12)
-            ax1.set_title(f"Realized Δmid by Q Quartile\n(fill={BT_FH/1e9:.1f}s, adverse={BT_TH/1e9:.1e}s)",
+            ax1.set_ylabel("Mean side-adjusted Δmid (tick_quarters, positive = favorable)", fontsize=12)
+            ax1.set_title(f"Realized side-adjusted Δmid by Q Quartile\n(fill={BT_FH/1e9:.1f}s, adverse={BT_TH/1e9:.1e}s)",
                           fontsize=13, fontweight="bold")
             ax1.grid(axis="y", alpha=0.3)
             for i in range(4):
@@ -770,10 +832,10 @@ if _RUN_BACKTEST:
             per_day.write_csv(str(bt_output_dir / "per_day_breakdown.csv"))
             with open(bt_output_dir / "summary.txt", "w") as f:
                 f.write(f"Backtest: fill={BT_FH/1e9:.1f}s × adverse={BT_TH/1e9:.1e}s\n\n")
-                f.write(f"Naive passive (all fills):       mean={naive_mean:+.3f} tq\n")
-                f.write(f"Q-filtered (top half of Q):      mean={top_half_vals.mean():+.3f} tq\n")
-                f.write(f"Q-avoided (bottom half of Q):    mean={bot_half_vals.mean():+.3f} tq\n")
-                f.write(f"Q-middle (Q2+Q3, excl extremes): mean={mid_mean:+.3f} tq\n\n")
+                f.write(f"Naive passive (all fills, side-adjusted):       mean={naive_mean:+.3f} tq\n")
+                f.write(f"Q-filtered (top half of Q, side-adjusted):      mean={top_half_vals.mean():+.3f} tq\n")
+                f.write(f"Q-avoided (bottom half of Q, side-adjusted):    mean={bot_half_vals.mean():+.3f} tq\n")
+                f.write(f"Q-middle (Q2+Q3, excl extremes, side-adjusted): mean={mid_mean:+.3f} tq\n\n")
                 f.write("Quartile breakdown:\n")
                 for g, lbl in enumerate(q_labels_list):
                     lo, hi = _ci(boot_by_q[:, [g]])

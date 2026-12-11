@@ -3,7 +3,16 @@
 import polars as pl
 import pytest
 
-from qsim.dataset import DatasetConfig, build_dataset
+import numpy as np
+
+from qsim.dataset import (
+    DatasetConfig,
+    build_dataset,
+    masked_int_values,
+    side_adjusted_markout,
+    stage2_rows,
+    stage2_val_metrics,
+)
 
 
 def _make_day_parquet(tmp_path, day_idx, n_rows=10, horizons_ns=None):
@@ -157,3 +166,101 @@ def test_build_dataset_deterministic(tmp_path):
     r2 = build_dataset(config)
     for key in r1:
         assert r1[key].equals(r2[key]), f"Mismatch in {key}"
+
+
+def _make_both_side_day(tmp_path, day_idx):
+    """Day file with side, session cols, and nullable toxic rows."""
+    n = 4
+    data = {
+        "timestamp_ns": [day_idx * 10_000_000 + i * 100_000 for i in range(n)],
+        "bid_size_tq": [10 + i for i in range(n)],
+        "ask_size_tq": [8 + i for i in range(n)],
+        "spread_tq": [4] * n,
+        "midprice_tq": [23602.0 + i * 0.25 for i in range(n)],
+        "microprice_tq": [23602.5 + i * 0.25 for i in range(n)],
+        "imbalance_10": [0.2] * n,
+        "side": ["BID", "ASK", "BID", "ASK"],
+        "trading_day": [20260608 + day_idx] * n,
+        "is_sunday_evening": [0] * n,
+        "filled_100000000ns": [1, 1, 0, 1],
+        "filled_1000000000ns": [1, 1, 0, 1],
+        "filled_5000000000ns": [1, 1, 0, 1],
+        "toxic_10000000ns": [1, None, None, 0],
+        "dmid_10000000ns": [-2.0, None, None, 0.5],
+    }
+    path = tmp_path / f"day_{day_idx}.parquet"
+    pl.DataFrame(data).write_parquet(path)
+    return path
+
+
+def test_build_dataset_keeps_censored_toxic_null(tmp_path):
+    """Censored filled rows keep null toxic through build_dataset."""
+    config = DatasetConfig(
+        data_dir=str(tmp_path),
+        n_train_days=2,
+        n_val_days=1,
+        n_test_days=2,
+    )
+    for d in range(1, 6):
+        _make_both_side_day(tmp_path, d)
+    result = build_dataset(config)
+    train = result["train"]
+    assert "side" in train.columns
+    assert "trading_day" in train.columns
+    assert "is_sunday_evening" in train.columns
+    censored = train.filter(
+        (pl.col("filled_100000000ns") == 1) & pl.col("toxic_10000000ns").is_null()
+    )
+    # One censored filled row per train day. It must not become 0.
+    assert censored.height == 2
+    assert censored["dmid_10000000ns"].to_list() == [None, None]
+
+    usable, censored_count = stage2_rows(train, 100_000_000, 10_000_000)
+    assert censored_count == 2
+    assert usable.height == 4
+    assert usable["toxic_10000000ns"].null_count() == 0
+    assert set(usable["toxic_10000000ns"].to_list()) == {0, 1}
+
+
+def test_masked_int_values_applies_mask_before_cast():
+    # Nulls outside the mask must not reach the integer cast.
+    series = pl.Series("toxic_10000000ns", [1, None, 0, None], dtype=pl.Int64)
+    mask = np.array([True, False, True, False])
+    assert masked_int_values(series, mask).tolist() == [1, 0]
+
+
+def test_stage2_val_metrics_empty_validation_returns_nan():
+    # No usable validation rows: metrics are NaN and the model
+    # is never called, so empty-input errors cannot abort stage 2.
+    class _ExplodingModel:
+        def predict_proba(self, X):
+            raise AssertionError("predict_proba called on empty validation")
+
+    metrics = stage2_val_metrics(
+        _ExplodingModel(), np.empty((0, 3)), np.empty((0,), dtype=int)
+    )
+    assert all(np.isnan(v) for v in metrics.values())
+
+
+def test_side_adjusted_markout_does_not_cancel_adverse_fills():
+    # Raw pooled mean of these two adverse fills is zero. The
+    # side-adjusted mean is -1, adverse on both sides.
+    dmid = np.array([-1.0, 1.0, -2.0])
+    sides = np.array(["BID", "ASK", "ASK"])
+    adjusted = side_adjusted_markout(dmid, sides)
+    assert adjusted.tolist() == [-1.0, -1.0, 2.0]
+    assert adjusted[:2].mean() == -1.0
+    assert dmid[:2].mean() == 0.0
+
+
+def test_default_split_rejects_sunday_accounting_partition(tmp_path):
+    keys = [20260601, 20260602, 20260603, 20260604, 20260605,
+            20260607, 20260608, 20260609, 20260610]
+    for idx, key in enumerate(keys, start=1):
+        path = _make_day_parquet(tmp_path, idx)
+        pl.read_parquet(path).with_columns(pl.lit(key).alias("trading_day")).write_parquet(path)
+    pl.DataFrame({"day_index": range(1, 10), "trading_day": keys}).write_parquet(
+        tmp_path / "accounting.parquet"
+    )
+    with pytest.raises(ValueError, match="accounting.*trading.day"):
+        build_dataset(DatasetConfig(data_dir=str(tmp_path)))

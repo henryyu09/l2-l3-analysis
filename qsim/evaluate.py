@@ -78,7 +78,17 @@ def evaluate_per_day(
     """
     y_col = f"filled_{horizon_ns}ns"
     if feature_cols is None:
-        feature_cols = [c for c in next(iter(test_days.values())).columns if not c.startswith("filled_") and c not in ("timestamp_ns", "day_index")]
+        # Same exclusion rule as training in qsim.dataset and
+        # qsim.run_adverse: no timestamps, session columns, fill
+        # labels, or adverse targets may enter the feature matrix.
+        skip_cols = {"timestamp_ns", "day_index", "side", "trading_day", "is_sunday_evening"}
+        feature_cols = [
+            c for c in next(iter(test_days.values())).columns
+            if c not in skip_cols
+            and not c.startswith("filled_")
+            and not c.startswith("toxic_")
+            and not c.startswith("dmid_")
+        ]
 
     results = {}
     for day_name, df in test_days.items():

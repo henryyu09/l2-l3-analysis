@@ -167,9 +167,9 @@ def test_extract_features_volatility():
 
 
 def test_extract_features_empty_snapshots():
-    """Empty snapshot list is a degenerate case; current code raises due to
-    `rolling_std(window_size=1, min_periods=2)` where min_periods > window_size.
-    This is a known limitation — the pipeline should never receive empty data."""
+    """Changed expectation (audit finding 2): empty input now
+    returns zero rows with a volatility column instead of raising
+    on a one-row rolling window."""
     snaps = pl.DataFrame({
         "timestamp_ns": pl.Series([], dtype=pl.Int64),
         "bid_px_00": pl.Series([], dtype=pl.Int64),
@@ -185,13 +185,28 @@ def test_extract_features_empty_snapshots():
                 col = f"{side}_{field}_{level:02d}"
                 if col not in snaps.columns:
                     snaps = snaps.with_columns(pl.Series(col, [], dtype=pl.Int64))
-    with pytest.raises((polars.exceptions.InvalidOperationError, Exception)):
-        extract_features(snaps).collect()
+    result = extract_features(snaps).collect()
+    assert len(result) == 0
+    assert "volatility_5s" in result.columns
 
 
 # ===========================================================================
 # Utility functions
 # ===========================================================================
+
+
+def test_extract_features_volatility_insufficient_history_is_null():
+    # One row, and two rows with a gap wider than the window,
+    # both have insufficient history. Volatility is null.
+    one = _snapshots([_snapshot_row(ts=1000)])
+    result_one = extract_features(one).collect()
+    assert result_one["volatility_5s"].to_list() == [None]
+    two = _snapshots([
+        _snapshot_row(ts=1000),
+        _snapshot_row(bid_px=23601, ask_px=23605, ts=1000 + 10_000_000_000),
+    ])
+    result_two = extract_features(two).collect()
+    assert result_two["volatility_5s"].to_list() == [None, None]
 
 
 def test_compute_spread():
