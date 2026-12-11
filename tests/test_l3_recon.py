@@ -17,7 +17,7 @@ from qsim.l3_recon import (
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _evt(ts, action, side, price_tq, qty, oid="o1", fill_qty=0, flags=0):
+def _evt(ts, action, side, price_tq, qty, oid="o1", fill_qty=0, flags=0, cancel_qty=0, instrument_id=None):
     """Shorthand to create an L3Event."""
     return L3Event(
         timestamp_ns=ts,
@@ -29,6 +29,8 @@ def _evt(ts, action, side, price_tq, qty, oid="o1", fill_qty=0, flags=0):
         quantity=qty,
         fill_qty=fill_qty,
         flags=flags,
+        cancel_qty=cancel_qty,
+        instrument_id=instrument_id,
     )
 
 
@@ -74,6 +76,37 @@ def test_book_add_multiple_levels():
     assert 23599 in book.bids
 
 
+def test_l3_event_new_fields_default_safely():
+    """Events built without the new fields keep legacy defaults."""
+    event = L3Event(
+        timestamp_ns=1000,
+        symbol="ES",
+        side="BID",
+        price_tq=23600,
+        order_id="o1",
+        action="ADD",
+        quantity=10,
+        fill_qty=0,
+    )
+    assert event.cancel_qty == 0
+    assert event.instrument_id is None
+
+
+def test_book_add_retains_instrument_id():
+    """An ADD carrying instrument_id stores it on the order state."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1", instrument_id=4242))
+    assert book.orders_by_id["o1"].instrument_id == 4242
+
+
+def test_book_add_without_instrument_id_defaults_none():
+    """An ADD without instrument_id stores None and otherwise works."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    assert book.orders_by_id["o1"].instrument_id is None
+    assert book.orders_by_id["o1"].quantity == 10
+
+
 # ===========================================================================
 # Book — CANCEL
 # ===========================================================================
@@ -105,6 +138,53 @@ def test_book_cancel_middle_order():
     assert len(book.bids[23600]) == 2
     assert book.bids[23600][0].order_id == "o1"
     assert book.bids[23600][1].order_id == "o3"
+
+
+def test_book_partial_cancel_leaves_remaining_quantity():
+    """Sized cancel: order of 10 cancelled by 3 leaves 7 in the book."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    book.apply(_evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=3))
+    assert "o1" in book.orders_by_id
+    assert book.orders_by_id["o1"].quantity == 7
+    assert 23600 in book.bids
+    assert book.snapshot()["bid_sz_00"] == 7
+
+
+def test_book_partial_cancel_preserves_fifo_position():
+    """A sized cancel shrinks quantity without moving queue position."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    book.apply(_evt(1001, "ADD", "BID", 23600, 5, "o2"))
+    book.apply(_evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=3))
+    assert book.bids[23600][0].order_id == "o1"
+    assert book.bids[23600][0].quantity == 7
+    assert book.bids[23600][1].order_id == "o2"
+
+
+def test_book_cancel_size_equal_to_quantity_removes_order():
+    """Cancel size equal to remaining quantity removes the order."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    book.apply(_evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=10))
+    assert "o1" not in book.orders_by_id
+    assert 23600 not in book.bids
+
+
+def test_book_cancel_size_exceeding_quantity_removes_order():
+    """Cancel size above remaining quantity removes, never goes negative."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    book.apply(_evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=15))
+    assert "o1" not in book.orders_by_id
+    assert 23600 not in book.bids
+
+
+def test_book_partial_cancel_nonexistent_order_no_crash():
+    """Sized cancel for a missing order is a no-op, as before."""
+    book = Book()
+    book.apply(_evt(1000, "CANCEL", "BID", 23600, 0, "o_missing", cancel_qty=3))
+    assert len(book.orders_by_id) == 0
 
 
 # ===========================================================================
@@ -402,6 +482,22 @@ def test_compute_removed_qty_cancel_nonexistent():
     book = Book()
     event = _evt(2000, "CANCEL", "BID", 23600, 0, "o_missing")
     assert compute_removed_qty(event, book) == 0
+
+
+def test_compute_removed_qty_partial_cancel():
+    """Sized cancel removes only the cancelled size, not the full order."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    event = _evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=3)
+    assert compute_removed_qty(event, book) == 3
+
+
+def test_compute_removed_qty_partial_cancel_exceeding_remaining_clamps():
+    """Cancel size above remaining clamps to the remaining quantity."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    event = _evt(2000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=15)
+    assert compute_removed_qty(event, book) == 10
 
 
 def test_compute_removed_qty_modify_price_change():

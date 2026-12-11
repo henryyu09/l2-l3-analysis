@@ -25,6 +25,12 @@ class L3Event:
         quantity: Remaining quantity after this action. For ``ADD``/``MODIFY``
             this equals ``size``; for cancellations/clears/trades/fills it is 0.
         fill_qty: Quantity filled in this event; non-zero only for ``TRADE`` and ``'FILL'``.
+        cancel_qty: Quantity cancelled by this event, from the source
+            ``size`` on a ``CANCEL`` row (or an explicit ``cancel_qty``
+            column). 0 means the source provided no cancel size, in which
+            case a cancel removes the full order (legacy behavior).
+        instrument_id: Source instrument identifier, or None when the
+            source row provides no ``instrument_id`` column/value.
         flags: Databento flags bitfield. ``F_LAST`` (1) marks the last message
             in an event sequence — used as a snapshot boundary signal.
     """
@@ -38,6 +44,8 @@ class L3Event:
     quantity: int
     fill_qty: int
     flags: int = 0
+    cancel_qty: int = 0
+    instrument_id: Optional[int] = None
 
 
 def _normalize_mbo(path: str) -> "pl.DataFrame":
@@ -48,7 +56,7 @@ def _normalize_mbo(path: str) -> "pl.DataFrame":
 
     Returns a DataFrame with columns:
         timestamp_ns, norm_side, price_tq, order_id_str,
-        norm_action, quantity, fill_qty, flags
+        norm_action, quantity, fill_qty, flags, cancel_qty, instrument_id
     sorted by (timestamp_ns, _row_idx).
     """
     p = Path(path)
@@ -89,6 +97,7 @@ def _normalize_mbo(path: str) -> "pl.DataFrame":
     for code, name in action_map.items():
         action_expr = action_expr.replace(code, name)
     df = df.with_columns(action_expr.alias("norm_action"))
+    df = df.with_columns(pl.col("norm_action").alias("source_action"))
 
     side_map = {"B": "BID", "A": "ASK", "N": "NONE"}
     side_expr = pl.col("side")
@@ -120,6 +129,11 @@ def _normalize_mbo(path: str) -> "pl.DataFrame":
         df = df.with_columns(pl.col("flags").cast(pl.Int64).alias("flags"))
     else:
         df = df.with_columns(pl.lit(0, dtype=pl.Int64).alias("flags"))
+
+    if "instrument_id" in df.columns:
+        df = df.with_columns(pl.col("instrument_id").cast(pl.Int64).alias("instrument_id"))
+    else:
+        df = df.with_columns(pl.lit(None, dtype=pl.Int64).alias("instrument_id"))
 
     has_size = "size" in df.columns
     has_fill_qty = "fill_qty" in df.columns
@@ -168,11 +182,47 @@ def _normalize_mbo(path: str) -> "pl.DataFrame":
                 .alias("fill_qty")
             )
 
+    if "cancel_qty" in df.columns:
+        explicit_cancel_qty = pl.col("cancel_qty").cast(pl.Int64, strict=False).fill_null(0)
+        if has_size:
+            size_expr = pl.col("size").cast(pl.Int64, strict=False).fill_null(0)
+            df = df.with_columns(
+                pl.when(pl.col("source_action") == "CANCEL")
+                .then(
+                    pl.when(explicit_cancel_qty > 0)
+                    .then(explicit_cancel_qty)
+                    .when(size_expr > 0)
+                    .then(size_expr)
+                    .otherwise(0)
+                )
+                .otherwise(0)
+                .alias("cancel_qty")
+            )
+        else:
+            df = df.with_columns(
+                pl.when(
+                    (pl.col("source_action") == "CANCEL") & (explicit_cancel_qty > 0)
+                )
+                .then(explicit_cancel_qty)
+                .otherwise(0)
+                .alias("cancel_qty")
+            )
+    elif has_size:
+        df = df.with_columns(
+            pl.when((pl.col("source_action") == "CANCEL") & (pl.col("size").fill_null(0) > 0))
+            .then(pl.col("size").cast(pl.Int64))
+            .otherwise(0)
+            .alias("cancel_qty")
+        )
+    else:
+        df = df.with_columns(pl.lit(0, dtype=pl.Int64).alias("cancel_qty"))
+
     df = df.sort(["timestamp_ns", "_row_idx"])
 
     return df.select(
         ["timestamp_ns", "norm_side", "price_tq", "order_id_str",
-         "norm_action", "quantity", "fill_qty", "flags"]
+         "norm_action", "quantity", "fill_qty", "flags", "cancel_qty",
+         "instrument_id"]
     )
 
 
@@ -197,6 +247,8 @@ def stream_day_mbo(path: str, symbol: str = "ESM6"):
             quantity=int(row[5]),
             fill_qty=int(row[6]),
             flags=int(row[7]),
+            cancel_qty=int(row[8]) if row[8] is not None else 0,
+            instrument_id=int(row[9]) if row[9] is not None else None,
         )
 
 

@@ -16,6 +16,7 @@ class OrderState:
     price_tq: int
     quantity: int # remaining contracts
     ts_event_ns: int # for FIFO prio
+    instrument_id: int | None = None # source instrument id, None when source provides none
 
 @dataclass
 class ActiveLabel:
@@ -128,6 +129,7 @@ class Book:
                 price_tq=event.price_tq,
                 quantity=event.quantity,
                 ts_event_ns=event.timestamp_ns,
+                instrument_id=event.instrument_id,
             )
             self.orders_by_id[event.order_id] = state # add orderstate to the order book
             levels = self.bids if event.side == "BID" else self.asks
@@ -137,7 +139,15 @@ class Book:
             self._events.record_add(event.side, event.price_tq, event.timestamp_ns)
             
         elif event.action == "CANCEL":
-            self._remove_order(event.order_id)
+            if event.cancel_qty > 0:
+                state = self.orders_by_id.get(event.order_id)
+                if state is not None:
+                    if event.cancel_qty >= state.quantity:
+                        self._remove_order(event.order_id)
+                    else:
+                        state.quantity -= event.cancel_qty
+            else:
+                self._remove_order(event.order_id)
             self._events.record_cancel(event.side, event.price_tq, event.timestamp_ns)
             
         elif event.action == "MODIFY":
@@ -341,7 +351,11 @@ def compute_removed_qty(event: L3Event, book: Book) -> int:
     """How many contracts were removed from this order."""
     if event.action == "CANCEL":
         state = book.orders_by_id.get(event.order_id)
-        return state.quantity if state else 0
+        if state is None:
+            return 0
+        if event.cancel_qty > 0:
+            return min(event.cancel_qty, state.quantity)
+        return state.quantity
     elif event.action == "MODIFY":
         state = book.orders_by_id.get(event.order_id)
         if state is None:

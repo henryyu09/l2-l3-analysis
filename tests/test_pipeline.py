@@ -7,6 +7,7 @@ import pytest
 import polars as pl
 
 from qsim.pipeline import L3Event, load_day_mbo, stream_day_mbo
+from qsim.l3_recon import Book
 
 
 REAL_PARQUET = Path("data/GLBX-20260615-X8CTJLESUP/20260607.parquet")
@@ -58,6 +59,7 @@ def test_load_day_mbo_modify_zero_becomes_cancel(tmp_path):
     modify_event = events[1]
     assert modify_event.action == "CANCEL"
     assert modify_event.quantity == 0
+    assert modify_event.cancel_qty == 0
 
 
 def test_load_day_mbo_integer_price_nanodollars(tmp_path):
@@ -170,6 +172,173 @@ def test_load_day_mbo_cancel_none_quantity_zero(tmp_path):
     assert events[2].quantity == 0
     # NONE
     assert events[3].quantity == 0
+
+
+def test_load_day_mbo_cancel_size_carries_through(tmp_path):
+    """A CANCEL size in the source is carried as cancel_qty."""
+    csv = tmp_path / "cancel_size.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags\n"
+        "1000,A,B,5900.00,10,o1,0\n"
+        "2000,C,B,5900.00,3,o1,0\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 3
+    assert events[1].quantity == 0
+    assert events[0].cancel_qty == 0
+
+
+def test_load_day_mbo_cancel_size_zero_means_no_size_info(tmp_path):
+    """A CANCEL with size 0 carries no cancel size (legacy full removal)."""
+    csv = tmp_path / "cancel_zero.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags\n"
+        "1000,A,B,5900.00,10,o1,0\n"
+        "2000,C,B,5900.00,0,o1,0\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 0
+
+
+def test_load_day_mbo_explicit_cancel_qty_without_size_column(tmp_path):
+    """An explicit cancel_qty column is honored without a size column."""
+    csv = tmp_path / "cancel_qty_col.csv"
+    csv.write_text(
+        "timestamp_ns,action,side,price_tq,quantity,cancel_qty,order_id,flags\n"
+        "1000,A,B,23600,10,0,o1,0\n"
+        "2000,C,B,23600,0,3,o1,0\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 3
+    assert events[1].quantity == 0
+
+
+def test_load_day_mbo_cancel_explicit_null_falls_back_to_size(tmp_path):
+    """A null explicit cancel_qty falls back to a positive CANCEL size."""
+    csv = tmp_path / "cancel_explicit_null.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,cancel_qty\n"
+        "1000,A,B,5900.00,10,o1,0,0\n"
+        "2000,C,B,5900.00,3,o1,0,\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 3
+    book = Book()
+    for event in events:
+        book.apply(event)
+    assert book.orders_by_id["o1"].quantity == 7
+
+
+def test_load_day_mbo_cancel_explicit_zero_falls_back_to_size(tmp_path):
+    """An explicit cancel_qty of 0 falls back to a positive CANCEL size."""
+    csv = tmp_path / "cancel_explicit_zero.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,cancel_qty\n"
+        "1000,A,B,5900.00,10,o1,0,0\n"
+        "2000,C,B,5900.00,3,o1,0,0\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 3
+
+
+def test_load_day_mbo_cancel_explicit_positive_wins_over_size(tmp_path):
+    """A positive explicit cancel_qty wins over the CANCEL size."""
+    csv = tmp_path / "cancel_explicit_wins.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,cancel_qty\n"
+        "1000,A,B,5900.00,10,o1,0,0\n"
+        "2000,C,B,5900.00,5,o1,0,3\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 3
+
+
+@pytest.mark.parametrize(
+    ("size", "cancel_qty", "expected"),
+    [("3", "NaN", 3), ("NaN", "3.0", 3), ("NaN", "NaN", 0)],
+    ids=["fallback-to-size", "prefer-explicit", "full-removal"],
+)
+def test_load_day_mbo_cancel_nan_candidates(tmp_path, size, cancel_qty, expected):
+    csv = tmp_path / "cancel_nan.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,cancel_qty\n"
+        "1000,A,B,5900.00,10,o1,0,0\n"
+        f"2000,C,B,5900.00,{size},o1,0,{cancel_qty}\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == expected
+    book = Book()
+    for event in events:
+        book.apply(event)
+    if expected:
+        assert book.orders_by_id["o1"].quantity == 7
+    else:
+        assert "o1" not in book.orders_by_id
+
+
+def test_load_day_mbo_modify_zero_ignores_explicit_cancel_qty(tmp_path):
+    """A zero-size MODIFY rewritten to CANCEL gets cancel_qty 0."""
+    csv = tmp_path / "modify_zero_explicit.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,cancel_qty\n"
+        "1000,A,B,5900.00,10,o1,0,0\n"
+        "2000,M,B,5900.00,0,o1,0,3\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[1].action == "CANCEL"
+    assert events[1].cancel_qty == 0
+    book = Book()
+    for event in events:
+        book.apply(event)
+    assert "o1" not in book.orders_by_id
+
+
+def test_load_day_mbo_instrument_id_carried_through(tmp_path):
+    """The instrument_id column survives parsing onto every event."""
+    csv = tmp_path / "instrument.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,instrument_id\n"
+        "1000,A,B,5900.00,10,o1,0,4242\n"
+        "2000,C,B,5900.00,3,o1,0,4242\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert [e.instrument_id for e in events] == [4242, 4242]
+
+
+def test_load_day_mbo_instrument_id_absent_defaults_none(tmp_path):
+    """Without an instrument_id column events default to None safely."""
+    csv = tmp_path / "no_instrument.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags\n"
+        "1000,A,B,5900.00,10,o1,0\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    assert events[0].instrument_id is None
+    assert events[0].symbol == "ESM6"
+
+
+def test_load_day_mbo_partial_cancel_reaches_book_end_to_end(tmp_path):
+    """Parsed sized cancel applied to Book: 10 minus 3 leaves 7."""
+    csv = tmp_path / "partial_cancel_e2e.csv"
+    csv.write_text(
+        "ts_event,action,side,price,size,order_id,flags,instrument_id\n"
+        "1000,A,B,5900.00,10,o1,0,4242\n"
+        "2000,C,B,5900.00,3,o1,0,4242\n"
+    )
+    events = load_day_mbo(str(csv), symbol="ESM6")
+    book = Book()
+    for event in events:
+        book.apply(event)
+    assert "o1" in book.orders_by_id
+    assert book.orders_by_id["o1"].quantity == 7
+    assert book.orders_by_id["o1"].instrument_id == 4242
 
 
 def test_load_day_mbo_timestamp_ordering(tmp_path):
