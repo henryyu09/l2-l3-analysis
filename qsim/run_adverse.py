@@ -33,9 +33,11 @@ from qsim.dataset import (
     DatasetConfig,
     build_dataset,
     masked_int_values,
+    model_feature_columns,
     side_adjusted_markout,
     stage2_val_metrics,
 )
+from qsim.evaluate import feature_profile_difference
 from qsim.models import LR, RF
 
 _models_env = os.environ.get("USE_MODELS", "lr")
@@ -112,7 +114,9 @@ for h in fill_horizons_ns:
 for T in adverse_horizons_ns:
     skip_cols.add(f"toxic_{T}ns")
     skip_cols.add(f"dmid_{T}ns")
-feature_cols = [c for c in data["train"].columns if c not in skip_cols]
+# Shared relative-feature allowlist (qsim.dataset), identical to
+# training and evaluate.py inference by construction.
+feature_cols = model_feature_columns(data["train"].columns, skip_cols)
 print(f"Feature columns: {len(feature_cols)}", flush=True)
 
 # Pre-extract arrays to avoid repeated to_numpy()
@@ -149,9 +153,7 @@ for model_name in USE_MODELS:
         y_val = data["val"][y_col].to_numpy()
 
         m = ModelCls()
-        if model_name == "rf":
-            m.feature_names = feature_cols
-        m.fit(X_train, y_train)
+        m.fit(X_train, y_train, feature_names=feature_cols)
         stage1_models[model_name][h] = m
 
         auc_train = safe_auc(y_train, m.predict_proba(X_train))
@@ -281,9 +283,7 @@ for h in fill_horizons_ns:
             continue
 
         m = s2_model_class()
-        if best_s1_name == "rf":
-            m.feature_names = feature_cols
-        m.fit(X_train_filled, y_train_toxic)
+        m.fit(X_train_filled, y_train_toxic, feature_names=feature_cols)
         stage2_models[(h, T)] = m
 
         p_train = m.predict_proba(X_train_filled)
@@ -534,9 +534,7 @@ if _RUN_BACKTEST:
     else:
         print(f"\n  Stage 1 (fill={BT_FH/1e9:.1f}s):", flush=True)
         bt_m1 = MODEL_CLASSES[best_s1_name]()
-        if best_s1_name == "rf":
-            bt_m1.feature_names = feature_cols
-        bt_m1.fit(X_train_val, y_fill_bt)
+        bt_m1.fit(X_train_val, y_fill_bt, feature_names=feature_cols)
         auc_s1 = safe_auc(y_fill_bt, bt_m1.predict_proba(X_train_val))
         print(f"    {best_s1_name.upper()} train AUC={auc_s1:.4f}  n={len(y_fill_bt):,}", flush=True)
 
@@ -555,9 +553,7 @@ if _RUN_BACKTEST:
             print("    SKIP — no toxic variation", flush=True)
         else:
             bt_m2 = MODEL_CLASSES[best_s1_name]()
-            if best_s1_name == "rf":
-                bt_m2.feature_names = feature_cols
-            bt_m2.fit(X_train_val_filled, y_toxic_bt)
+            bt_m2.fit(X_train_val_filled, y_toxic_bt, feature_names=feature_cols)
             auc_s2 = safe_auc(y_toxic_bt, bt_m2.predict_proba(X_train_val_filled))
             print(f"    {best_s1_name.upper()} train AUC={auc_s2:.4f}  n_filled={len(X_train_val_filled):,}",
                   flush=True)
@@ -738,29 +734,33 @@ if _RUN_BACKTEST:
                 if len(q4_idx) > 0:
                     all_q4_feats.append(Xt[q4_idx])
 
+            plot_feat_names: list[str] = []
+            plot_q3_vals: list[float] = []
+            plot_q4_vals: list[float] = []
             if all_q3_feats and all_q4_feats:
                 q3_feats = np.concatenate(all_q3_feats, axis=0)
                 q4_feats = np.concatenate(all_q4_feats, axis=0)
-                q3_mean = q3_feats.mean(axis=0)
-                q4_mean = q4_feats.mean(axis=0)
-                diff = q4_mean - q3_mean
-                abs_diff = np.abs(diff)
-                top_feat = sorted(range(len(feature_cols)), key=lambda i: abs_diff[i], reverse=True)
-                print(f"\n    Top-20 features by Q4−Q3 mean difference (out of {len(feature_cols)}):\n")
-                print(f"    {'Feature':<45} {'Q3 mean':>10} {'Q4 mean':>10} {'Q4−Q3':>10}")
-                print(f"    {'-'*45:<45} {'-'*10:>10} {'-'*10:>10} {'-'*10:>10}")
-                for idx in top_feat[:20]:
-                    print(f"    {feature_cols[idx]:<45} {q3_mean[idx]:>10.4f} "
-                          f"{q4_mean[idx]:>10.4f} {diff[idx]:>+10.4f}")
-                feat_profile = pl.DataFrame({
-                    "feature": feature_cols, "q3_mean": q3_mean, "q4_mean": q4_mean,
-                    "diff_q4_minus_q3": diff,
-                }).sort("diff_q4_minus_q3", descending=True)
+                # Nan-aware means over observed values, with coverage
+                # counts. Features with zero observations in either
+                # group are omitted from the ranking and reported.
+                feat_profile, omitted_feats = feature_profile_difference(
+                    q3_feats, q4_feats, feature_cols
+                )
+                if omitted_feats:
+                    print(f"\n    Omitted from feature ranking (no observed values in a group): {', '.join(omitted_feats)}", flush=True)
+                n_ranked = feat_profile.height
+                print(f"\n    Top-20 features by Q4-Q3 mean difference ({n_ranked} ranked of {len(feature_cols)}):\n")
+                print(f"    {'Feature':<45} {'Q3 mean':>10} {'Q3 n':>8} {'Q4 mean':>10} {'Q4 n':>8} {'Q4-Q3':>10}")
+                print(f"    {'-'*45:<45} {'-'*10:>10} {'-'*8:>8} {'-'*10:>10} {'-'*8:>8} {'-'*10:>10}")
+                for row in feat_profile.head(20).rows(named=True):
+                    print(f"    {row['feature']:<45} {row['q3_mean']:>10.4f} "
+                          f"{row['q3_n']:>8d} {row['q4_mean']:>10.4f} "
+                          f"{row['q4_n']:>8d} {row['diff_q4_minus_q3']:>+10.4f}")
                 feat_profile.write_csv(str(bt_output_dir / "q3_vs_q4_feature_profile.csv"))
-                top5_idx = [idx for idx in top_feat[:5]]
-                plot_feat_names = [feature_cols[i] for i in top5_idx]
-                plot_q3_vals = [q3_mean[i] for i in top5_idx]
-                plot_q4_vals = [q4_mean[i] for i in top5_idx]
+                top5 = feat_profile.head(5)
+                plot_feat_names = top5["feature"].to_list()
+                plot_q3_vals = top5["q3_mean"].to_list()
+                plot_q4_vals = top5["q4_mean"].to_list()
 
             plot_path = bt_output_dir / "u_shape_quartile.png"
             fill_rate_vals = fill_rate.sort("q_quartile")["fill_rate"].to_numpy()

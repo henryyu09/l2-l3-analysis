@@ -6,10 +6,10 @@ data from timestamps ≤ T.
 
 Three root-cause categories we test for:
 
-1. **Future-dependent configuration** — ``_horizon_to_rows()`` estimates row
-   offsets from the median gap of ALL snapshots (including future ones).
-   If the estimate changes when future snapshots are appended, the shift
-   offset changes, making features at T depend on data from >T.
+1. **Future-dependent configuration** - Feature windows are
+   clock-time windows as-of each timestamp. They must never use
+   a whole-input statistic such as the median snapshot gap,
+   which reads future rows to configure past features.
 
 2. **Per-snapshot formula dependency** — Static features (spread, midprice,
    microprice, imbalance) must depend only on the current snapshot row.
@@ -58,116 +58,130 @@ def _snapshots(rows: list[dict]) -> pl.DataFrame:
     return pl.from_dicts(rows)
 
 
+def _median_gap_ns(rows):
+    ts = sorted(r["timestamp_ns"] for r in rows)
+    gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+    return gaps[len(gaps) // 2]
+
+
+def _assert_prefix_frozen(prefix_rows, all_rows, n_prefix, horizons_ns):
+    """Append-future freeze check with populated-window guards.
+
+    The guards matter: a freeze comparison over all-null columns
+    proves nothing. Callers build spans where the horizon offset
+    is smaller than the row count, and this helper asserts the
+    delta and volatility columns really populate in the prefix
+    before comparing every column value row by row.
+    """
+    feats_prefix = extract_features(
+        _snapshots(prefix_rows), horizons_ns=horizons_ns
+    ).collect()
+    feats_all = extract_features(
+        _snapshots(all_rows), horizons_ns=horizons_ns
+    ).collect()
+    delta_col = f"midprice_delta_{horizons_ns[0]}ns"
+    assert feats_prefix[delta_col].null_count() < n_prefix, delta_col
+    assert feats_prefix["volatility_5s"].null_count() < n_prefix
+    for col in feats_prefix.columns:
+        first_vals = feats_prefix[col].to_list()
+        frozen_vals = feats_all[col][:n_prefix].to_list()
+        for i, (a, b) in enumerate(zip(first_vals, frozen_vals)):
+            eq = (a == b) if not (a is None and b is None) else True
+            if isinstance(a, float) and isinstance(b, float):
+                eq = (a == b) or (np.isnan(a) and np.isnan(b))
+            if not eq:
+                pytest.fail(
+                    f"LOOK-AHEAD DETECTED in column {col!r}, row {i}: "
+                    f"{a!r} before append vs {b!r} after append. "
+                    f"Appending future rows changed a past feature."
+                )
+    return feats_prefix, feats_all
+
+
 # ===========================================================================
-# 1. Feature-Freeze Test  (strongest — catches ANY look-ahead)
+# 1. Feature-Freeze Test  (strongest - catches ANY look-ahead)
 # ===========================================================================
 
 def test_no_lookahead_feature_freeze_uniform_gaps():
-    """Feature values at T must be identical when future snapshots are appended
-    with the same uniform gap distribution."""
-    first_5 = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=1000),
-        _snap_row(bid_px=23601, ask_px=23605, ts=2000),
-        _snap_row(bid_px=23602, ask_px=23606, ts=3000),
-        _snap_row(bid_px=23603, ask_px=23607, ts=4000),
-        _snap_row(bid_px=23604, ask_px=23608, ts=5000),
-    ])
-    feats_5 = extract_features(first_5, horizons_ns=[100_000_000]).collect()
+    """Appending future rows changes no past feature (uniform gaps).
 
-    all_10 = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=1000),
-        _snap_row(bid_px=23601, ask_px=23605, ts=2000),
-        _snap_row(bid_px=23602, ask_px=23606, ts=3000),
-        _snap_row(bid_px=23603, ask_px=23607, ts=4000),
-        _snap_row(bid_px=23604, ask_px=23608, ts=5000),
-        _snap_row(bid_px=24000, ask_px=24010, ts=6000),
-        _snap_row(bid_px=24001, ask_px=24011, ts=7000),
-        _snap_row(bid_px=24002, ask_px=24012, ts=8000),
-        _snap_row(bid_px=24003, ask_px=24013, ts=9000),
-        _snap_row(bid_px=24004, ask_px=24014, ts=10000),
-    ])
-    feats_all = extract_features(all_10, horizons_ns=[100_000_000]).collect()
-
-    cols_to_check = [c for c in feats_5.columns]
-    for col in cols_to_check:
-        first_vals = feats_5[col].to_list()
-        frozen_vals = feats_all[col][:5].to_list()
-        # Use element-wise comparison so we see exactly which indices differ
-        for i, (a, b) in enumerate(zip(first_vals, frozen_vals)):
-            eq = (a == b) if not (a is None and b is None) else True
-            if isinstance(a, float) and isinstance(b, float):
-                eq = (a == b) or (np.isnan(a) and np.isnan(b))
-            if not eq:
-                pytest.fail(
-                    f"LOOK-AHEAD DETECTED in column '{col}', row {i}:\n"
-                    f"  Features from first-5-only:  {a}\n"
-                    f"  Features after future added:  {b}\n"
-                    f"  Adding future data changed features at a past timestamp.\n"
-                    f"  This violates the feature-freeze invariant."
-                )
+    Repaired freeze test. The old version used 1 to 5 microsecond
+    gaps with a 100ms horizon. Its whole-input median row offset
+    was about 33333 rows on a 5-row and a 10-row input, so the
+    delta column stayed null in both arms and the comparison
+    passed even if the offset depended on future rows. The
+    volatility window was likewise wider than the whole input.
+    This version uses 10ms spacing and a 100ms horizon, so the
+    lookback reaches 10 rows back inside a 30-row prefix and the
+    guarded helper proves the columns populate before comparing.
+    """
+    ms = 1_000_000
+    prefix_rows = [
+        _snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=i * 10 * ms)
+        for i in range(30)
+    ]
+    future_rows = [
+        _snap_row(
+            bid_px=90000 + 7 * j,
+            ask_px=90010 + 7 * j,
+            ts=300 * ms + j * 1_000_000_000,
+        )
+        for j in range(20)
+    ]
+    feats_prefix, _feats_all = _assert_prefix_frozen(
+        prefix_rows, prefix_rows + future_rows, 30, [100_000_000]
+    )
+    # 10 rows back at 10ms spacing, mid steps by 1 per row.
+    assert feats_prefix["midprice_delta_100000000ns"][10] == 10.0
+    assert feats_prefix["midprice_delta_100000000ns"][29] == 10.0
 
 
 def test_no_lookahead_feature_freeze_varying_gaps():
-    """Feature values at T must be identical when future snapshots are appended,
-    even when gap distribution changes (catches ``_horizon_to_rows`` dependence
-    on future data).
+    """Appended rows that change the whole-input median gap still
+    freeze every past feature.
 
-    With non-uniform gaps, the median gap (and therefore ``_horizon_to_rows``
-    output) can change when future snapshots are added.  If the delta/volatility
-    feature shift offset changes as a result, features at T leak information
-    from future data.
+    Repaired freeze test (see the uniform-gap test for what was
+    vacuous before). The prefix alternates 10ms and 30ms gaps, so
+    its median gap is 20ms. The 200 appended rows arrive 1
+    microsecond apart, so the whole-input median gap collapses
+    and any feature configured by a whole-input median would
+    change its row offset. Clock-time features must not move.
     """
-    # First 5: gaps = [2000, 3000, 4000, 5000], median = 3500
-    first_5 = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=1000),
-        _snap_row(bid_px=23601, ask_px=23605, ts=3000),
-        _snap_row(bid_px=23602, ask_px=23606, ts=6000),
-        _snap_row(bid_px=23603, ask_px=23607, ts=10000),
-        _snap_row(bid_px=23604, ask_px=23608, ts=15000),
-    ])
-    feats_5 = extract_features(first_5, horizons_ns=[100_000_000]).collect()
-
-    # All 10: gaps = [2000, 3000, 4000, 5000, 1000, 1000, 1000, 1000, 1000]
-    # median could be different → shift offset changes → features differ
-    all_10 = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=1000),
-        _snap_row(bid_px=23601, ask_px=23605, ts=3000),
-        _snap_row(bid_px=23602, ask_px=23606, ts=6000),
-        _snap_row(bid_px=23603, ask_px=23607, ts=10000),
-        _snap_row(bid_px=23604, ask_px=23608, ts=15000),
-        _snap_row(bid_px=24000, ask_px=24010, ts=16000),
-        _snap_row(bid_px=24001, ask_px=24011, ts=17000),
-        _snap_row(bid_px=24002, ask_px=24012, ts=18000),
-        _snap_row(bid_px=24003, ask_px=24013, ts=19000),
-        _snap_row(bid_px=24004, ask_px=24014, ts=20000),
-    ])
-    feats_all = extract_features(all_10, horizons_ns=[100_000_000]).collect()
-
-    cols_to_check = [c for c in feats_5.columns]
-    for col in cols_to_check:
-        first_vals = feats_5[col].to_list()
-        frozen_vals = feats_all[col][:5].to_list()
-        for i, (a, b) in enumerate(zip(first_vals, frozen_vals)):
-            eq = (a == b) if not (a is None and b is None) else True
-            if isinstance(a, float) and isinstance(b, float):
-                eq = (a == b) or (np.isnan(a) and np.isnan(b))
-            if not eq:
-                pytest.fail(
-                    f"LOOK-AHEAD DETECTED in column '{col}', row {i} "
-                    f"(varying-gap test):\n"
-                    f"  Value with only past data:   {a}\n"
-                    f"  Value after future appended: {b}\n"
-                    f"  This means {col} at T depends on data from >T "
-                    f"(likely through _horizon_to_rows median-gap estimate)."
-                )
+    ms = 1_000_000
+    prefix_rows = []
+    ts = 0
+    for i in range(24):
+        prefix_rows.append(
+            _snap_row(bid_px=23600 + 2 * i, ask_px=23604 + 2 * i, ts=ts)
+        )
+        ts += (10 if i % 2 == 0 else 30) * ms
+    last_ts = prefix_rows[-1]["timestamp_ns"]
+    future_rows = [
+        _snap_row(
+            bid_px=90000 + j,
+            ask_px=90010 + j,
+            ts=last_ts + (j + 1) * 1_000,
+        )
+        for j in range(200)
+    ]
+    assert _median_gap_ns(prefix_rows) != _median_gap_ns(
+        prefix_rows + future_rows
+    )
+    feats_prefix, _feats_all = _assert_prefix_frozen(
+        prefix_rows, prefix_rows + future_rows, len(prefix_rows),
+        [100_000_000],
+    )
+    # Last prefix row is at 450ms; the as-of row for 350ms is the
+    # 330ms row, six rows back with mid steps of 2.
+    assert feats_prefix["midprice_delta_100000000ns"][23] == 12.0
 
 
 def test_no_lookahead_feature_freeze_re_extract():
     """Re-extracting features from the same data must yield identical results
     (basic determinism + no cumulative state in extract_features)."""
     snaps = _snapshots([
-        _snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=(i + 1) * 1000)
-        for i in range(20)
+        _snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=i * 10_000_000)
+        for i in range(30)
     ])
     f1 = extract_features(snaps).collect()
     f2 = extract_features(snaps).collect()
@@ -181,7 +195,7 @@ def test_no_lookahead_feature_freeze_re_extract():
 # These test that static features depend only on the current snapshot row.
 
 def _make_n(n: int) -> list[dict]:
-    """Return *n* unique snapshots with increasing prices (min 10 for vol computation)."""
+    """Return *n* unique snapshots with increasing prices, 2s apart."""
     rows = [_snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=(i + 1) * 2_000_000_000)
             for i in range(max(n, 10))]
     return rows
@@ -232,12 +246,14 @@ def test_no_lookahead_midprice():
 
 
 def _enough_snapshots(rows: list[dict]) -> pl.DataFrame:
-    """Pad to at least 10 rows with large gaps so that the volatility_5s
-    rolling_std computation (which requires window_size >= min_samples)
-    does not crash on tiny datasets.
+    """Pad to at least 10 rows with large gaps.
 
-    The first ``len(rows)`` rows preserve the caller's data;
-    the padding rows are inert (same state, far-future timestamps).
+    Retained from the row-window era, when a one-row rolling
+    window raised on tiny inputs. Clock-time windows emit null
+    on sparse history instead of raising, so padding is no
+    longer needed for safety. The first ``len(rows)`` rows
+    preserve the caller's data; padding rows copy the last row
+    at far-future timestamps and cannot affect first-row values.
     """
     if len(rows) >= 10:
         return _snapshots(rows)
@@ -287,67 +303,70 @@ def test_no_lookahead_imbalance_sign():
 # ===========================================================================
 
 def test_no_lookahead_delta_first_rows_null():
-    """midprice_delta should be null/NaN for early rows where there is no
-    past data to compute a delta from (backward-looking shift)."""
+    """Delta is null only until a snapshot exists at or before t-h.
+
+    Repaired: the old test used 1ms gaps with a 100ms horizon on
+    100 rows, giving a 100-row offset, so every delta was null
+    and nothing about the values was checked. Here rows sit 10ms
+    apart, the first ten deltas are null, and later deltas carry
+    exact as-of values.
+    """
     snaps = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=(i + 1) * 1000)
-        for i in range(100)  # 100 rows, enough that shift(N) < n_rows
+        _snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=i * 10_000_000)
+        for i in range(30)
     ])
     feats = extract_features(snaps, horizons_ns=[100_000_000]).collect()
     delta_col = "midprice_delta_100000000ns"
-
-    # The first row's delta should be null (nothing to shift back to)
-    first_val = feats[delta_col][0]
-    assert first_val is None or (isinstance(first_val, float) and np.isnan(first_val)), (
-        f"First row of {delta_col} should be null (no prior data), "
-        f"got {first_val}. This may indicate forward-looking shift."
-    )
-
-    # Later rows should have non-null deltas if gaps are uniform
-    # (since _horizon_to_rows(100ms, 100 rows @ 1ms gap) ≈ 100 rows of shift)
-    # Actually with 1ms gaps and 100ms horizon, _horizon_to_rows = 100
-    # The first 100 rows will be null and the rest will have values... but we only have 100 rows
-    # so ALL rows should be null. Let's just check the property.
-    # With 100 rows, the first N rows are null (N = _horizon_to_rows = up to 100)
-    # So we can't really test for non-null later values.
-    # The key property: no row has a value that depends on future data.
+    assert feats[delta_col][:10].to_list() == [None] * 10
+    assert feats[delta_col][10] == 10.0
+    assert feats[delta_col][29] == 10.0
 
 
 def test_no_lookahead_volatility_backward():
-    """volatility_5s uses only backward-looking rolling_std.
-    
-    Adding a large price jump at the end must not change the first few
-    volatility values (feature freeze for rolling features too).
-    
-    We use many rows with 1ms gaps so that the 5s horizon window
-    covers multiple rows (5000 rows for 5s / 1ms).
+    """Volatility at T ignores appended future rows entirely.
+
+    Repaired: the old append used the same 1ms spacing, so the
+    whole-input median gap did not change and the median-offset
+    leakage path stayed untriggered. Here 300 appended rows sit
+    1s apart, which moves the whole-input median gap from 1ms
+    to 1s. The first 200 volatility values must not move, and
+    the guard asserts they are populated, not all null.
     """
-    # Phase 1: 200 rows of stable prices
-    stable = _snapshots([
-        _snap_row(bid_px=23600, ask_px=23604, ts=(i + 1) * 1_000_000)
+    stable_rows = [
+        _snap_row(bid_px=23600 + i, ask_px=23604 + i, ts=i * 1_000_000)
         for i in range(200)
-    ])
-    feats_200 = extract_features(stable, horizons_ns=[1_000_000_000]).collect()
+    ]
+    feats_200 = extract_features(
+        _snapshots(stable_rows), horizons_ns=[1_000_000_000]
+    ).collect()
+    assert feats_200["volatility_5s"].null_count() < 200
 
-    # Phase 2: same 200 rows + 50 rows with wild price jumps
-    wild_tail = _snapshots(
-        [_snap_row(bid_px=23600, ask_px=23604, ts=(i + 1) * 1_000_000) for i in range(200)]
-        + [_snap_row(bid_px=25000, ask_px=25500, ts=(201 + i) * 1_000_000) for i in range(50)]
+    future_rows = [
+        _snap_row(
+            bid_px=90000 + i,
+            ask_px=90500 + i,
+            ts=200 * 1_000_000 + i * 1_000_000_000,
+        )
+        for i in range(300)
+    ]
+    assert _median_gap_ns(stable_rows) != _median_gap_ns(
+        stable_rows + future_rows
     )
-    feats_250 = extract_features(wild_tail, horizons_ns=[1_000_000_000]).collect()
-
-    # The first 200 rows of volatility_5s must be identical
+    feats_all = extract_features(
+        _snapshots(stable_rows + future_rows),
+        horizons_ns=[1_000_000_000],
+    ).collect()
     v200 = feats_200["volatility_5s"].to_list()
-    v250_first = feats_250["volatility_5s"][:200].to_list()
+    v250_first = feats_all["volatility_5s"][:200].to_list()
     for i, (a, b) in enumerate(zip(v200, v250_first)):
         eq = (a == b) or (a is None and b is None)
         if isinstance(a, float) and isinstance(b, float):
             eq = (a == b) or (np.isnan(a) and np.isnan(b))
         if not eq:
             pytest.fail(
-                f"volatility_5s at row {i} changed when future wild data "
-                f"was appended: {a} vs {b}. Rolling features must use "
-                f"backward-looking windows only."
+                f"volatility_5s at row {i} changed when future rows "
+                f"were appended: {a} vs {b}. Clock-time windows "
+                f"must read only rows at or before each timestamp."
             )
 
 

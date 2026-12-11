@@ -3,6 +3,8 @@
 Builds feature matrices and target vectors from L3/L2 data.
 """
 
+import re
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +12,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
-from sklearn.preprocessing import StandardScaler
 
 from qsim.l3_recon import FillLabel
 
@@ -103,6 +104,120 @@ def side_adjusted_markout(dmid_values, sides) -> "np.ndarray":
     return np.where(side_arr == "ASK", -values, values)
 
 
+_ABSOLUTE_PRICE_RE = re.compile(r"^(bid|ask)_px_\d{2}$")
+_ABSOLUTE_PRICE_NAMES = frozenset({"midprice_tq", "microprice_tq"})
+
+
+def is_absolute_price_column(name: str) -> bool:
+    """True for a direct function of the absolute price level.
+
+    Covers raw level prices (bid_px_00 to bid_px_09 and the ask
+    equivalents) plus midprice_tq and microprice_tq. Tick offsets
+    from the touch (bid_px_offset_01_tq and similar) and
+    microprice_from_mid_tq are relative quantities and return
+    False, as do spread, size, count, imbalance, delta, and churn
+    features. Kept for audit and tests; model selection uses the
+    allowlist below, not this denylist.
+    """
+    return name in _ABSOLUTE_PRICE_NAMES or bool(_ABSOLUTE_PRICE_RE.match(name))
+
+
+# Relative model features by allowlist. Only these names (or name
+# patterns) may reach a model. Everything else is excluded by
+# default, including raw level prices, midprice_tq, microprice_tq,
+# timestamps, session keys, fill labels, adverse targets, and any
+# unknown column (for example an absolute-price alias such as
+# best_bid_tq). A new model feature joins only by adding its name
+# or pattern here on purpose, together with its extractor change.
+_RELATIVE_FEATURE_NAMES = (
+    "spread_tq",
+    "bid_size_tq",
+    "ask_size_tq",
+    "microprice_from_mid_tq",
+    "imbalance_10",
+    "volatility_5s",
+)
+_RELATIVE_FEATURE_RES = tuple(re.compile(pattern) for pattern in (
+    r"^(bid|ask)_sz_\d{2}$",
+    r"^(bid|ask)_ct_\d{2}$",
+    r"^(bid|ask)_px_offset_\d{2}_tq$",
+    r"^(bid|ask)_px_missing_\d{2}$",
+    r"^midprice_delta_\d+ns$",
+    r"^touch_(dec|inc)_(bid|ask)_s$",
+    r"^touch_churn_(bid|ask)$",
+    r"^since_touch_change_(bid|ask)_ns$",
+))
+
+
+def is_model_feature_column(name: str) -> bool:
+    """True when name is an allowlisted relative model feature."""
+    return name in _RELATIVE_FEATURE_NAMES or any(
+        r.match(name) for r in _RELATIVE_FEATURE_RES
+    )
+
+
+def model_feature_columns(columns, excluded=()) -> list[str]:
+    """Select model columns in allowlist order, independent of frame order.
+
+    Exact names come first, then pattern groups in declaration order.
+    Within each pattern, sort by column name.
+    Training and inference must use the same set of allowlisted names.
+    """
+    available = set(columns).difference(excluded)
+    selected = [name for name in _RELATIVE_FEATURE_NAMES if name in available]
+    available.difference_update(selected)
+    for pattern in _RELATIVE_FEATURE_RES:
+        matches = sorted(name for name in available if pattern.match(name))
+        selected.extend(matches)
+        available.difference_update(matches)
+    return selected
+
+
+def _nan_aware_scaler_stats(train: "pl.DataFrame", cols: list[str]):
+    """Train mean and population std per column, ignoring nulls.
+
+    A column that is all null on the train split gets mean 0 and
+    scale 1, and a constant column gets scale 1 (the same fallback
+    StandardScaler uses for zero variance). The fallback only
+    centers a column with no train information. It imputes
+    nothing: nulls stay null after scaling.
+    """
+    if not cols or train.height == 0:
+        return (
+            np.zeros(len(cols), dtype=np.float64),
+            np.ones(len(cols), dtype=np.float64),
+        )
+    arr = train[cols].cast(pl.Float64).to_numpy()
+    with np.errstate(all="ignore"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            means = np.nanmean(arr, axis=0)
+            scales = np.nanstd(arr, axis=0)
+    means = np.where(np.isfinite(means), means, 0.0)
+    scales = np.where(np.isfinite(scales) & (scales > 0), scales, 1.0)
+    return means, scales
+
+
+def _scale_frame(df: "pl.DataFrame", cols: list[str], means, scales) -> "pl.DataFrame":
+    """Center and scale columns in Polars so nulls stay null.
+
+    No imputation happens here or anywhere else in build_dataset.
+    Missingness is carried by the missing-level indicator columns
+    and by sparse-history nulls (early deltas, volatility, churn),
+    which remain null in the model matrix. Nothing is filled with
+    zero, a train median, or any other constant, so the imputation
+    count for this builder is zero by construction and no price
+    feature can become zero through missingness handling.
+    """
+    if not cols:
+        return pl.DataFrame()
+    exprs = [
+        ((pl.col(c).cast(pl.Float64) - float(m)) / float(s)).alias(c)
+        for c, m, s in zip(cols, means, scales)
+    ]
+    return df.select(exprs)
+
+
 def build_dataset(config: DatasetConfig) -> dict[str, pl.DataFrame]:
     """Build walk-forward train/val/test DataFrames from per-day Parquet files.
     """
@@ -148,7 +263,10 @@ def build_dataset(config: DatasetConfig) -> dict[str, pl.DataFrame]:
     ]
     label_cols = ["timestamp_ns", "day_index"] + session_cols + \
         [f"filled_{h}ns" for h in config.horizons_ns] + target_cols
-    feature_cols = [c for c in combined.columns if c not in label_cols]
+    # Model features come from the shared relative allowlist
+    # (model_feature_columns). Absolute price levels and unknown
+    # columns never reach the model matrix.
+    feature_cols = model_feature_columns(combined.columns, label_cols)
 
     # 3. Walk-forward split
     train = combined.filter(pl.col("day_index") <= config.n_train_days)
@@ -157,26 +275,26 @@ def build_dataset(config: DatasetConfig) -> dict[str, pl.DataFrame]:
         pl.col("day_index") > config.n_train_days + config.n_val_days
     )
 
-    # 4. Fit scaler on train features, transform all
-    scaler = StandardScaler()
-    train_feat = scaler.fit_transform(train[feature_cols].to_numpy())
-    val_feat = scaler.transform(val[feature_cols].to_numpy())
-    test_feat = scaler.transform(test[feature_cols].to_numpy())
+    # 4. Fit a nan-aware scaler on train features, transform all.
+    # Null feature values stay null through the Polars expressions
+    # in _scale_frame. StandardScaler is not used because it would
+    # turn one null train cell into a NaN mean for the whole column.
+    means, scales = _nan_aware_scaler_stats(train, feature_cols)
 
     # 5. Wrap back into DataFrames
     def _wrap(feats, labels_df):
-        feat_df = pl.DataFrame(feats, schema=feature_cols)
-        return pl.concat([feat_df, labels_df.select(label_cols)], how="horizontal")
+        return pl.concat([feats, labels_df.select(label_cols)], how="horizontal")
 
     result = {
-        "train": _wrap(train_feat, train),
-        "val": _wrap(val_feat, val),
+        "train": _wrap(_scale_frame(train, feature_cols, means, scales), train),
+        "val": _wrap(_scale_frame(val, feature_cols, means, scales), val),
     }
 
     # Per-day test frames
     for day_idx in range(config.n_train_days + config.n_val_days + 1, total_days + 1):
         day_df = test.filter(pl.col("day_index") == day_idx)
-        day_feat = scaler.transform(day_df[feature_cols].to_numpy())
-        result[f"test_day_{day_idx}"] = _wrap(day_feat, day_df)
+        result[f"test_day_{day_idx}"] = _wrap(
+            _scale_frame(day_df, feature_cols, means, scales), day_df
+        )
 
     return result

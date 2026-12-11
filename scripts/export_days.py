@@ -387,16 +387,51 @@ def _process_files(
         )
         dropped_label_rows_no_feature = len(labels_df) - matched_label_rows
         joined_rows = len(joined0)
-        # Null feature cells (thin deeper levels) are zero filled
-        # for the model matrix. The zero-fill is counted. No row
-        # is dropped here: the old inert drop after a blanket
-        # zero-fill is gone, so dropped_joined_rows is 0 by
-        # construction and output_rows equals joined_rows.
+        # Null handling for exported features. A cell is zero
+        # filled only when it is a size or count cell of an absent
+        # level (its level price is null): the aggregate size or
+        # order count at a rank with no orders is truly zero. The
+        # matching missing-level indicator column stays 1, so the
+        # zero is never confused with a present level. Every other
+        # null is preserved as null: all price-derived features of
+        # a missing level (raw level prices, tick offsets, spread,
+        # mid and microprice relatives) and every sparse-history
+        # null (early deltas, volatility, touch activity). No price
+        # feature is exported as zero because of missingness. Both
+        # counts are reported in accounting. No row is dropped
+        # here, so dropped_joined_rows is 0 by construction and
+        # output_rows equals joined_rows.
         null_values_zero_filled = 0
+        joined = joined0
         if len(joined0):
-            for col in joined0.columns:
-                null_values_zero_filled += joined0[col].null_count()
-        joined = joined0.fill_null(0) if len(joined0) else joined0
+            fill_exprs = []
+            for side in ("bid", "ask"):
+                for level in range(10):
+                    px_col = f"{side}_px_{level:02d}"
+                    if px_col not in joined.columns:
+                        continue
+                    for field in ("sz", "ct"):
+                        col = f"{side}_{field}_{level:02d}"
+                        if col not in joined.columns:
+                            continue
+                        absent_and_null = (
+                            pl.col(px_col).is_null() & pl.col(col).is_null()
+                        )
+                        null_values_zero_filled += int(
+                            joined.select(absent_and_null.sum()).item()
+                        )
+                        fill_exprs.append(
+                            pl.when(absent_and_null)
+                            .then(pl.lit(0, dtype=joined.schema[col]))
+                            .otherwise(pl.col(col))
+                            .alias(col)
+                        )
+            if fill_exprs:
+                joined = joined.with_columns(fill_exprs)
+        null_values_preserved = 0
+        if len(joined):
+            for col in joined.columns:
+                null_values_preserved += joined[col].null_count()
 
         # Adverse results: left join so censored and unfilled rows
         # keep null toxic and null delta-mid. Nothing is filled.
@@ -501,6 +536,7 @@ def _process_files(
             "joined_rows": joined_rows,
             "dropped_joined_rows": 0,
             "feature_null_values_zero_filled": null_values_zero_filled,
+            "feature_null_values_preserved": null_values_preserved,
             "output_rows": len(joined),
         }
         for h in horizons_ns:

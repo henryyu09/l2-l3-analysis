@@ -198,3 +198,49 @@ def test_predict_fill_probability(pl_data, tmp_path):
     finally:
         for f in Path("model").glob("*.joblib"):
             f.unlink()
+
+
+# ===========================================================================
+# LR missing-value handling at the model boundary (issue #4 audit)
+# ===========================================================================
+
+def test_lr_imputes_nan_with_train_median_and_predicts():
+    X_train = np.array([[1.0, 10.0], [3.0, 20.0], [np.nan, 30.0], [5.0, np.nan]])
+    y_train = np.array([0, 0, 1, 1])
+    model = LR()
+    model.fit(X_train, y_train)
+    # Medians fitted on train rows only: col0 median of [1,3,5]=3, col1 of [10,20,30]=20.
+    assert model.imputer.statistics_.tolist() == [3.0, 20.0]
+    probs = model.predict_proba(np.array([[np.nan, np.nan], [100.0, -100.0]]))
+    assert np.all(np.isfinite(probs))
+    assert np.all((probs >= 0) & (probs <= 1))
+
+
+def test_lr_handles_all_null_train_column():
+    # Column 1 is null on every train row. It must not feed NaN to
+    # LR at fit or predict time, and its handling must be reported.
+    X_train = np.array([[1.0, np.nan], [2.0, np.nan], [3.0, np.nan], [4.0, np.nan]])
+    y_train = np.array([0, 1, 0, 1])
+    model = LR()
+    model.fit(X_train, y_train)
+    assert model.empty_train_columns_ == [1]
+    # Width is preserved, so coefficients still align with input columns.
+    assert model.model.coef_.shape == (1, 2)
+    # A value appearing in the formerly all-null column at predict
+    # time is scaled with scale 1 and cannot produce NaN.
+    probs = model.predict_proba(np.array([[1.5, 7.0], [1.5, np.nan]]))
+    assert np.all(np.isfinite(probs))
+
+
+def test_lr_imputer_statistics_not_refitted_on_validation_rows():
+    X_train = np.array([[1.0], [3.0], [5.0], [7.0]])
+    y_train = np.array([0, 0, 1, 1])
+    model = LR()
+    model.fit(X_train, y_train)
+    assert model.imputer.statistics_.tolist() == [4.0]
+    # Predicting on rows with very different values must not move
+    # the fitted median: no statistic is fit on validation/test rows.
+    model.predict_proba(np.array([[1000.0], [np.nan], [-1000.0]]))
+    assert model.imputer.statistics_.tolist() == [4.0]
+    imputed = model.imputer.transform(np.array([[np.nan]]))
+    assert imputed[0, 0] == 4.0

@@ -15,6 +15,8 @@ from sklearn.metrics import (
     roc_curve,
 )
 
+from qsim.dataset import model_feature_columns
+
 
 def evaluate_model(
     y_true: np.ndarray,
@@ -67,6 +69,52 @@ def evaluate_model(
     }
 
 
+def feature_profile_difference(q3_feats, q4_feats, feature_cols):
+    """Nan-aware per-feature mean profile for two groups.
+
+    Means are taken over observed (non-null) values only, so one
+    missing churn or history value cannot poison a feature mean.
+    Returns (profile, omitted). Profile holds one row per rankable
+    feature (at least one observed value in each group), sorted by
+    absolute Q4-Q3 difference descending, with per-feature observed
+    counts q3_n and q4_n. Omitted lists the features with zero
+    observations in either group; callers must report them instead
+    of silently ranking them.
+    """
+    q3 = np.asarray(q3_feats, dtype=np.float64)
+    q4 = np.asarray(q4_feats, dtype=np.float64)
+
+    def _means_and_counts(arr):
+        counts = np.sum(~np.isnan(arr), axis=0) if arr.size else np.zeros(arr.shape[1], dtype=int)
+        sums = np.nansum(arr, axis=0) if arr.size else np.zeros(arr.shape[1], dtype=np.float64)
+        means = np.divide(
+            sums, counts,
+            out=np.full(arr.shape[1], np.nan, dtype=np.float64),
+            where=counts > 0,
+        )
+        return means, counts
+
+    q3_mean, q3_n = _means_and_counts(q3)
+    q4_mean, q4_n = _means_and_counts(q4)
+    diff = q4_mean - q3_mean
+    rankable = (q3_n > 0) & (q4_n > 0)
+    omitted = [feature_cols[i] for i in range(len(feature_cols)) if not rankable[i]]
+    ranked_idx = sorted(
+        (i for i in range(len(feature_cols)) if rankable[i]),
+        key=lambda i: abs(diff[i]),
+        reverse=True,
+    )
+    profile = pl.DataFrame({
+        "feature": [feature_cols[i] for i in ranked_idx],
+        "q3_mean": [float(q3_mean[i]) for i in ranked_idx],
+        "q4_mean": [float(q4_mean[i]) for i in ranked_idx],
+        "diff_q4_minus_q3": [float(diff[i]) for i in ranked_idx],
+        "q3_n": [int(q3_n[i]) for i in ranked_idx],
+        "q4_n": [int(q4_n[i]) for i in ranked_idx],
+    })
+    return profile, omitted
+
+
 def evaluate_per_day(
     model,
     test_days: dict[str, pl.DataFrame],
@@ -74,26 +122,39 @@ def evaluate_per_day(
     model_name: str,
     feature_cols: list[str] | None = None,
 ) -> dict[str, dict[str, float]]:
-    """Evaluate model on each test day separately.
+    """Evaluate each test day using the fitted feature schema.
+
+    For models fitted without names, pass their canonical training feature
+    set as feature_cols. An override cannot change a known fitted set.
+    Reject non-allowlisted names and missing columns before prediction.
     """
-    y_col = f"filled_{horizon_ns}ns"
+    if not test_days:
+        return {}
+    fitted = getattr(model, "feature_names", None)
     if feature_cols is None:
-        # Same exclusion rule as training in qsim.dataset and
-        # qsim.run_adverse: no timestamps, session columns, fill
-        # labels, or adverse targets may enter the feature matrix.
-        skip_cols = {"timestamp_ns", "day_index", "side", "trading_day", "is_sunday_evening"}
-        feature_cols = [
-            c for c in next(iter(test_days.values())).columns
-            if c not in skip_cols
-            and not c.startswith("filled_")
-            and not c.startswith("toxic_")
-            and not c.startswith("dmid_")
-        ]
+        if not fitted:
+            raise ValueError("No fitted feature schema. Pass the training feature names as feature_cols.")
+        feature_cols = fitted
+
+    ordered = model_feature_columns(feature_cols)
+    invalid = sorted(set(feature_cols).difference(ordered))
+    if invalid:
+        raise ValueError(f"Non-allowlisted model features: {', '.join(invalid)}")
+    if fitted and set(ordered) != set(fitted):
+        missing = [name for name in fitted if name not in ordered]
+        extra = [name for name in ordered if name not in fitted]
+        raise ValueError(f"Feature override differs from training: missing {missing}, unexpected {extra}")
+    feature_cols = fitted or ordered
+
+    y_col = f"filled_{horizon_ns}ns"
 
     results = {}
     for day_name, df in test_days.items():
         y_true = df[y_col].to_numpy()
-        X = df[feature_cols].to_numpy()
+        missing = [name for name in feature_cols if name not in df.columns]
+        if missing:
+            raise ValueError(f"{day_name}: missing model features: {', '.join(missing)}")
+        X = df.select(feature_cols).to_numpy()
         y_pred = model.predict_proba(X)
         metrics = evaluate_model(y_true, y_pred, model_name=model_name)
         results[day_name] = metrics

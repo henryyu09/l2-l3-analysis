@@ -43,7 +43,12 @@ def main() -> None:
         f"filled_{horizon_ns}ns",
         "filled_1000000000ns", "filled_5000000000ns",
     }
-    feature_cols = [c for c in combined.columns if c not in skip_cols]
+    # Absolute price levels are not model features (issue #4).
+    # This script reads raw day parquets, so it applies the same
+    # exclusion rule directly instead of going through build_dataset.
+    from qsim.dataset import model_feature_columns
+
+    feature_cols = model_feature_columns(combined.columns, skip_cols)
 
     # Walk-forward: days 1-6 train, 7 val, 8-9 test
     val_day = 7

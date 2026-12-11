@@ -592,7 +592,8 @@ def test_exact_deadline_multi_fill_at_eof_exports_filled(tmp_path):
 def test_sparse_session_fixed_schema_and_null_volatility(tmp_path):
     # A book with only touch levels must still export every
     # level column. The volatility guard emits null on short
-    # history, and the export zero-fill counts those cells.
+    # history. Issue #4: price nulls are preserved, absent-level
+    # size and count cells are zero filled and counted.
     t0 = _ns(2026, 6, 9, 15, 0, 0)
     rows = [
         _row(t0 + 0, "A", 250.25, "a1", "A", 5, 128),
@@ -606,9 +607,20 @@ def test_sparse_session_fixed_schema_and_null_volatility(tmp_path):
         assert col in df.columns
         assert df.schema[col] == pl.Int64
     assert "volatility_5s" in df.columns
-    # The null volatility from the guard was zero-filled by the
-    # export feature fill and counted in accounting.
+    # Issue #4 policy: missing level prices and tick offsets stay
+    # null with indicator 1. Only size and count cells of absent
+    # levels are zero filled (true aggregate zero), and that fill
+    # is counted. Sparse-history volatility stays null.
+    assert df["bid_px_09"].null_count() == df.height
+    assert df["ask_px_09"].null_count() == df.height
+    assert df["bid_px_offset_09_tq"].null_count() == df.height
+    assert df["bid_px_missing_09"].to_list() == [1] * df.height
+    assert df["bid_sz_09"].to_list() == [0] * df.height
+    assert df["bid_ct_09"].to_list() == [0] * df.height
+    assert df["volatility_5s"].null_count() == df.height
     assert accounting[0]["feature_null_values_zero_filled"] > 0
+    assert accounting[0]["feature_null_values_preserved"] > 0
+    assert accounting[0]["output_rows"] == accounting[0]["joined_rows"]
 
 
 @pytest.mark.parametrize("auction_action", ["T", "F"])
