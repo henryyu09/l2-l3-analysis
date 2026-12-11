@@ -5,7 +5,8 @@ These tests create synthetic MBO data, run it through _process_one_day()
 toxic_{T}ns columns are populated correctly.
 
 The key insight: _process_one_day replays MBO events through the L3 book
-and detects fills when an ActiveLabel's remaining_ahead drops to ≤ 0.
+and detects fills when trade volume reaches the hypothetical order
+after ahead orders clear in FIFO order.
 Adverse checks are scheduled at fill_time + each adverse horizon, and
 fire when a subsequent event passes that timestamp.
 """
@@ -36,16 +37,18 @@ def _build_mbo_df(for_toxic: bool = True) -> pl.DataFrame:
       t=1_000_000_000:  ADD ASK a1 at 1001tq qty=5, flags=128
                          → initializes next_label_time (no label: no bids yet)
       t=1_000_000_001:  ADD BID b1 at 1000tq qty=5, flags=128
-                         → label created at best_bid=1000tq, remaining=6
-                           snapshot with both BID+ASK → valid feature row
+                         → label created at best_bid=1000tq, ahead queue is b1 qty5
+                           snapshot with both BID+ASK: valid feature row
       t=1_000_000_002:  ADD BID b2 at 1000tq qty=1 (behind b1)
       t=1_000_000_003:  ADD BID b3 at 999tq  qty=10 (second level)
       t=1_000_000_004:  ADD ASK a2 at 1001tq qty=3
       t=1_000_000_005:  ADD ASK a3 at 1002tq qty=10
 
-      t=1_000_000_100:  CANCEL BID b1 → removed=5, remaining=6-5=1
-      t=1_000_000_101:  CANCEL BID b2 → removed=1, remaining=1-1=0 → FILL!
-                         mid_at_fill = (1000 + 1001)/2 = 1000.5
+      t=1_000_000_100:  CANCEL BID b1 (ahead): ahead queue empties, no fill yet
+      t=1_000_000_101:  CANCEL BID b2 (behind): no effect on the label
+      t=1_000_000_102:  TRADE ASK (sell aggressor) qty=1, then
+                         FILL BID (passive) qty=1: fills the hypothetical order
+                         mid_at_fill = (999 + 1001)/2 = 1000.0
 
       Then depending on for_toxic, manipulate the mid:
         TOXIC:   lower the ask so mid drops below 999.5
@@ -55,7 +58,7 @@ def _build_mbo_df(for_toxic: bool = True) -> pl.DataFrame:
       t=1_000_000_201:  CANCEL ASK a2
       t=1_000_000_202:  ADD ASK  (toxic: a4 @998tq, not-toxic: a5 @1005tq) flags=128
 
-      t=1_010_000_101:  ADD BID b5 at 999tq qty=5, flags=128
+      t=1_010_000_102:  ADD BID b5 at 999tq qty=5, flags=128
                          → adverse check fires! compare mid_now to mid_at_fill
 
       t=1_100_000_001:  ADD ASK a6 at 1006tq qty=5, flags=128
@@ -74,13 +77,16 @@ def _build_mbo_df(for_toxic: bool = True) -> pl.DataFrame:
         {"ts_event": base_ts + 4, "side": "A", "price": 250.25, "order_id": "a2", "action": "A", "size": 3, "flags": 0},
         {"ts_event": base_ts + 5, "side": "A", "price": 250.5, "order_id": "a3", "action": "A", "size": 10, "flags": 0},
 
-        # --- trigger fill by cancelling orders at the best bid level ---
+        # --- clear the ahead queue, then fill with a trade ---
         {"ts_event": base_ts + 100, "side": "B", "price": 250.0, "order_id": "b1", "action": "C", "size": 0, "flags": 0},
-        # ^ remaining_ahead: 6 → 1
+        # ^ ahead order b1 leaves. Hypothetical order is at front, not filled.
         {"ts_event": base_ts + 101, "side": "B", "price": 250.0, "order_id": "b2", "action": "C", "size": 0, "flags": 128},
-        # ^ remaining_ahead: 1 → 0 → FILL at t=1_000_000_101
-        #   mid_at_fill = (1000 + 1001) / 2 = 1000.5
-        #   flags=128 → snapshot
+        # ^ behind order b2 leaves. No effect on the label. flags=128: snapshot.
+        {"ts_event": base_ts + 102, "side": "A", "price": 250.0, "order_id": "trade1", "action": "T", "size": 1, "flags": 0},
+        {"ts_event": base_ts + 102, "side": "B", "price": 250.0, "order_id": "fill1", "action": "F", "size": 1, "flags": 0},
+        # ^ TRADE carries the sell aggressor side. The passive FILL of 1 lot
+        #   fills the hypothetical order at t=1_000_000_102.
+        #   mid_at_fill = (999 + 1001) / 2 = 1000.0
 
         # --- manipulate mid after fill ---
         {"ts_event": base_ts + 200, "side": "A", "price": 250.25, "order_id": "a1", "action": "C", "size": 0, "flags": 0},
@@ -91,18 +97,18 @@ def _build_mbo_df(for_toxic: bool = True) -> pl.DataFrame:
         # Lower the ask so mid drops below 999.5 → toxic
         rows.append({"ts_event": base_ts + 202, "side": "A", "price": 249.5,
                       "order_id": "a4_toxic", "action": "A", "size": 5, "flags": 128})
-        # Now best_bid=999 (b3), best_ask=998 (a4) → mid=998.5, drop of -2.0 tq
+        # Now best_bid=999 (b3), best_ask=998 (a4): mid=998.5, drop of -1.5 tq
     else:
         # Raise the ask so mid rises → not toxic
         # Cancel old asks, remove a3 at 1002 too, then add ask way up
         rows.append({"ts_event": base_ts + 202, "side": "A", "price": 250.5, "order_id": "a3", "action": "C", "size": 0, "flags": 0})
         rows.append({"ts_event": base_ts + 203, "side": "A", "price": 251.25,
                       "order_id": "a5_safe", "action": "A", "size": 5, "flags": 128})
-        # Now best_bid=999 (b3), best_ask=1005 (a5) → mid=1002.0, rise of +1.5 tq
+        # Now best_bid=999 (b3), best_ask=1005 (a5): mid=1002.0, rise of +2.0 tq
 
-    # --- fire adverse check (fill at base_ts+101 + 10ms = base_ts+10_000_101) ---
+    # --- fire adverse check (fill at base_ts+102 + 10ms = base_ts+10_000_102) ---
     # We use 10_000_000ns adverse horizon so the check fires here
-    rows.append({"ts_event": base_ts + 10_000_101, "side": "B", "price": 249.75,
+    rows.append({"ts_event": base_ts + 10_000_102, "side": "B", "price": 249.75,
                   "order_id": "b5", "action": "A", "size": 5, "flags": 128})
     # At this point: bid=999 (b3), ask=998 or 1005 → mid computed, check fires
 
@@ -162,15 +168,16 @@ def test_adverse_check_created_on_fill():
         f"Missing toxic_10000000ns column. Got: {result.columns}"
     )
 
-    # The row should be filled (we detected a fill)
+    # The bid row should be filled (we detected a fill). The
+    # ask-side label row is unfilled and stays in the output.
     filled_col = "filled_100000000ns"
     assert filled_col in result.columns
-    assert result[filled_col].to_numpy().sum() == len(result), (
-        "All rows should be filled (we triggered a fill)"
-    )
+    bid_rows = result.filter(pl.col("side") == "BID")
+    filled_bid_rows = bid_rows.filter(pl.col(filled_col) == 1)
+    assert len(filled_bid_rows) > 0, "Expected one filled bid row"
 
-    # Toxic should be non-null for filled rows
-    toxic_vals = result["toxic_10000000ns"].to_numpy()
+    # Toxic should be non-null for filled bid rows
+    toxic_vals = filled_bid_rows["toxic_10000000ns"].to_numpy()
     assert not np.any(pd_isna(toxic_vals)), (
         "Toxic should not be null for filled rows"
     )
@@ -231,6 +238,68 @@ def test_toxic_not_on_favorable_move():
     assert np.all(non_null == 0), (
         f"All non-null toxic values should be 0 (mid rose), got {np.unique(non_null)}"
     )
+
+
+def test_behind_cancel_does_not_fill_export_label():
+    """Through _process_one_day, a behind order cancel never fills.
+
+    The label spawns behind b1 qty5. Order b2 qty10 joins behind the
+    hypothetical order and then cancels in full. That removal is larger
+    than the whole ahead quantity. After the removal, passive FILL
+    volume of exactly the original ahead quantity (5) lands before the
+    100ms deadline and must still leave the label unfilled there. One
+    more filled lot after that deadline fills it inside the 1s horizon.
+    If the behind cancel had wrongly emptied the ahead queue, the first
+    FILL would fill the label inside 100ms instead.
+    """
+    base_ts = 1_000_000_000
+    rows = [
+        {"ts_event": base_ts + 0, "side": "A", "price": 250.25, "order_id": "a1", "action": "A", "size": 5, "flags": 128},
+        {"ts_event": base_ts + 1, "side": "B", "price": 250.0, "order_id": "b1", "action": "A", "size": 5, "flags": 128},
+        {"ts_event": base_ts + 2, "side": "B", "price": 250.0, "order_id": "b2", "action": "A", "size": 10, "flags": 0},
+        {"ts_event": base_ts + 3, "side": "B", "price": 250.0, "order_id": "b2", "action": "C", "size": 0, "flags": 128},
+        {"ts_event": base_ts + 100_000_000, "side": "B", "price": 250.0, "order_id": "fill_exact", "action": "F", "size": 5, "flags": 0},
+        {"ts_event": base_ts + 150_000_000, "side": "A", "price": 250.0, "order_id": "trade_next", "action": "T", "size": 1, "flags": 0},
+        {"ts_event": base_ts + 150_000_000, "side": "B", "price": 250.0, "order_id": "fill_next", "action": "F", "size": 1, "flags": 0},
+        {"ts_event": base_ts + 1_000_000_002, "side": "A", "price": 250.5, "order_id": "a2", "action": "A", "size": 5, "flags": 128},
+    ]
+    result = _run_test_day(pl.DataFrame(rows), test_date="29990103")
+    bid_rows = result.filter(
+        (pl.col("side") == "BID") & (pl.col("timestamp_ns") == base_ts + 1)
+    )
+    assert len(bid_rows) == 1
+    assert bid_rows["filled_100000000ns"][0] == 0
+    assert bid_rows["filled_1000000000ns"][0] == 1
+    assert bid_rows["filled_5000000000ns"][0] == 1
+
+
+def test_buy_aggressor_trade_and_ask_fill_do_not_fill_bid_label():
+    """Feed shape through export: buy TRADE plus ASK FILL fills only the ask label.
+
+    A buy aggressor TRADE at the ask price is followed by a passive ASK
+    FILL. That execution rests against asks, so it must not fill the BID
+    label. The ASK label ahead quantity is 1, so the FILL of 2 fills the
+    ask label inside its 100ms horizon while the bid label stays unfilled.
+    """
+    base_ts = 1_000_000_000
+    rows = [
+        {"ts_event": base_ts + 0, "side": "A", "price": 250.25, "order_id": "a1", "action": "A", "size": 1, "flags": 0},
+        {"ts_event": base_ts + 1, "side": "B", "price": 250.0, "order_id": "b1", "action": "A", "size": 1, "flags": 128},
+        {"ts_event": base_ts + 100, "side": "B", "price": 250.25, "order_id": "agg_buy", "action": "T", "size": 2, "flags": 0},
+        {"ts_event": base_ts + 101, "side": "A", "price": 250.25, "order_id": "a1", "action": "F", "size": 2, "flags": 0},
+        {"ts_event": base_ts + 200_000_000, "side": "A", "price": 250.5, "order_id": "a2", "action": "A", "size": 5, "flags": 128},
+    ]
+    result = _run_test_day(pl.DataFrame(rows), test_date="29990104")
+    ask_rows = result.filter(
+        (pl.col("side") == "ASK") & (pl.col("timestamp_ns") == base_ts + 1)
+    )
+    bid_rows = result.filter(
+        (pl.col("side") == "BID") & (pl.col("timestamp_ns") == base_ts + 1)
+    )
+    assert len(ask_rows) == 1
+    assert len(bid_rows) == 1
+    assert ask_rows["filled_100000000ns"][0] == 1
+    assert bid_rows["filled_100000000ns"][0] == 0
 
 
 # ---------------------------------------------------------------------------

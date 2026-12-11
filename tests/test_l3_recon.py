@@ -10,6 +10,7 @@ from qsim.l3_recon import (
     ActiveLabel,
     compute_removed_qty,
     reconstruct_queue,
+    spawn_label,
 )
 
 
@@ -517,11 +518,16 @@ def test_compute_removed_qty_modify_size_decrease():
 
 
 def test_compute_removed_qty_modify_size_increase():
-    """Size increase is treated as negative removal (order goes to back)."""
+    """Size increase at same price removes the full old quantity.
+
+    The order loses priority and moves behind orders that were behind it,
+    including any hypothetical order at this price. The removed quantity
+    is the full resting quantity before the increase, not the delta.
+    """
     book = Book()
     book.apply(_evt(1000, "ADD", "BID", 23600, 5, "o1"))
     event = _evt(2000, "MODIFY", "BID", 23600, 8, "o1")
-    assert compute_removed_qty(event, book) == -(8 - 5)  # -3
+    assert compute_removed_qty(event, book) == 5
 
 
 def test_compute_removed_qty_modify_nonexistent():
@@ -590,23 +596,28 @@ def test_reconstruct_queue_horizons():
 
 
 def test_reconstruct_queue_fill_tracking():
-    """A subsequent CANCEL that removes all qty ahead triggers a fill for the label."""
+    """Ahead cancel moves hypothetical to front. A passive fill then fills it.
+
+    The fill time is the FILL time, not the earlier cancel time.
+    """
     events = [
         _evt(100_000_000, "ADD", "BID", 23600, 1, "o_front", flags=128),
-        _evt(105_000_000, "ADD", "BID", 23600, 1, "o_hypothetical", flags=0),
-        # o_front cancels — hypothetical order moves to front and is considered filled
+        _evt(105_000_000, "ADD", "BID", 23600, 1, "o_behind", flags=0),
+        # o_front cancels: hypothetical order reaches the front, but no fill yet.
         _evt(110_000_000, "CANCEL", "BID", 23600, 0, "o_front", flags=0),
+        # A passive FILL at the label price now reaches the hypothetical order.
+        _evt(120_000_000, "FILL", "BID", 23600, 0, "resting1", fill_qty=1, flags=0),
+        _evt(1_200_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
     ]
     labels = reconstruct_queue(
         events,
         horizons_ns=[1_000_000_000],
         label_interval_ns=100_000_000,
     )
-    if labels:
-        # The label at the initial interval should have been tracking 1 a-head qty
-        # After o_front cancels, remaining_ahead becomes 0 → fill_time_ns set
-        assert any(l.filled_within_horizon for l in labels)
-
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 120_000_000 for l in spawned)
 
 def test_reconstruct_queue_no_bids():
     """If no bids exist, no labels are generated."""
@@ -629,3 +640,468 @@ def test_reconstruct_queue_deterministic():
     for l1, l2 in zip(labels1, labels2):
         assert l1.timestamp_ns == l2.timestamp_ns
         assert l1.filled_within_horizon == l2.filled_within_horizon
+
+
+# ===========================================================================
+# FIFO hypothetical order tracking - synthetic scenarios
+# ===========================================================================
+
+
+def test_fifo_behind_cancel_and_shrink_never_fill_label():
+    """Behind orders added after spawn sit behind the hypothetical order.
+
+    Full cancels and shrinks of those behind orders never deplete the
+    ahead queue. After those removals, passive FILL volume of exactly
+    the original ahead quantity (2) still leaves the label unfilled.
+    One more lot then fills it at that FILL time. If a behind removal
+    had wrongly emptied the ahead queue, the first FILL would fill the
+    label at its earlier time instead.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=128),
+        _evt(110_000_000, "ADD", "BID", 23600, 10, "o_behind", flags=0),
+        _evt(120_000_000, "CANCEL", "BID", 23600, 0, "o_behind", flags=0),
+        _evt(130_000_000, "ADD", "BID", 23600, 4, "o_behind2", flags=0),
+        _evt(140_000_000, "MODIFY", "BID", 23600, 1, "o_behind2", flags=0),
+        _evt(150_000_000, "ADD", "BID", 23600, 10, "o_late", flags=0),
+        _evt(160_000_000, "CANCEL", "BID", 23600, 0, "o_late", cancel_qty=10, flags=0),
+        _evt(170_000_000, "FILL", "BID", 23600, 0, "resting1", fill_qty=2, flags=0),
+        _evt(180_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1, flags=0),
+        _evt(210_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert len(spawned) == 1
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 180_000_000 for l in spawned)
+
+
+def test_fifo_ahead_cancel_without_trade_does_not_fill_label():
+    """A full ahead cancel moves the hypothetical order to the front.
+
+    Without a later trade at the label price, the label stays unfilled.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(110_000_000, "ADD", "BID", 23600, 3, "o_behind", flags=0),
+        _evt(120_000_000, "CANCEL", "BID", 23600, 0, "o1", flags=0),
+        _evt(210_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(not l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == -1 for l in spawned)
+
+
+def test_fifo_ahead_partial_cancel_depletes_by_cancel_qty_only():
+    """A sized ahead cancel of 3 on quantity 5 leaves 2 ahead from that order.
+
+    A passive FILL of 7 then consumes the remaining ahead quantity exactly
+    and does not fill the label. One more filled lot fills it at that time.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 5, "o1", flags=0),
+        _evt(101_000_000, "ADD", "BID", 23600, 5, "o2", flags=128),
+        _evt(110_000_000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=3, flags=0),
+        _evt(120_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=7, flags=0),
+        _evt(130_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1, flags=0),
+        _evt(201_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 101_000_000]
+    assert spawned
+    assert all(l.total_queue_depth_ahead == 10 for l in spawned)
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 130_000_000 for l in spawned)
+
+
+def test_fifo_fill_consumes_ahead_then_fills_at_fill_time():
+    """Passive FILL volume consumes ahead orders in FIFO order before the label.
+
+    The first FILL of 3 consumes o1 in full and 1 lot of o2. The second
+    FILL consumes the last lot of o2 and then fills the hypothetical
+    order, so the fill time is the second FILL time.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=0),
+        _evt(101_000_000, "ADD", "BID", 23600, 2, "o2", flags=128),
+        _evt(110_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=3, flags=0),
+        _evt(120_000_000, "FILL", "BID", 23600, 0, "o2", fill_qty=2, flags=0),
+        _evt(201_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 101_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 120_000_000 for l in spawned)
+
+
+def test_fifo_confirming_modify_after_fill_does_not_double_count():
+    """A modify that confirms a fill syncs by absolute quantity.
+
+    A FILL of 3 on quantity 5 leaves 2 ahead. The confirming modify to
+    quantity 2 must not subtract the same 3 lots a second time. A later
+    FILL of 2 then consumes the ahead remainder exactly, with no fill.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 5, "o1", flags=128),
+        _evt(110_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=3, flags=0),
+        _evt(120_000_000, "MODIFY", "BID", 23600, 2, "o1", flags=0),
+        _evt(130_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+        _evt(210_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(not l.filled_within_horizon for l in spawned)
+
+
+def test_fifo_ahead_size_increase_moves_order_behind_hypothetical():
+    """A same price size increase by an ahead order loses its priority.
+
+    The order moves behind the hypothetical order in full. A FILL of 2
+    then consumes only the other ahead order, and one more lot fills.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=0),
+        _evt(101_000_000, "ADD", "BID", 23600, 2, "o2", flags=128),
+        _evt(110_000_000, "MODIFY", "BID", 23600, 5, "o1", flags=0),
+        _evt(120_000_000, "FILL", "BID", 23600, 0, "o2", fill_qty=2, flags=0),
+        _evt(130_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1, flags=0),
+        _evt(201_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 101_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 130_000_000 for l in spawned)
+
+
+def test_fifo_behind_size_increase_has_no_effect_on_label():
+    """A same price size increase by a behind order changes nothing.
+
+    The ahead quantity stays at the spawned order quantity. A FILL of
+    that quantity reaches the front without filling, and one more lot
+    fills the hypothetical order.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=128),
+        _evt(110_000_000, "ADD", "BID", 23600, 2, "o_behind", flags=0),
+        _evt(120_000_000, "MODIFY", "BID", 23600, 9, "o_behind", flags=0),
+        _evt(130_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+        _evt(140_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1, flags=0),
+        _evt(210_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 140_000_000 for l in spawned)
+
+
+def test_fifo_equal_size_ahead_orders_tracked_by_identity():
+    """Two ahead orders of equal size are distinguished by order id.
+
+    Cancelling o2 removes only o2. A later size increase on o1 then moves
+    o1 behind the hypothetical order, so one filled lot fills the label.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 3, "o1", flags=0),
+        _evt(101_000_000, "ADD", "BID", 23600, 3, "o2", flags=128),
+        _evt(110_000_000, "CANCEL", "BID", 23600, 0, "o2", flags=0),
+        _evt(120_000_000, "MODIFY", "BID", 23600, 5, "o1", flags=0),
+        _evt(130_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1, flags=0),
+        _evt(201_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 101_000_000]
+    assert spawned
+    assert all(l.total_queue_depth_ahead == 6 for l in spawned)
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 130_000_000 for l in spawned)
+
+
+def test_fifo_fill_at_exact_horizon_deadline_is_emitted():
+    """A fill at spawn plus horizon is inside the horizon (inclusive)."""
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(200_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 200_000_000 for l in spawned)
+
+
+def test_fifo_fill_after_horizon_deadline_is_not_emitted():
+    """Sparse events: the first event after the deadline must not count.
+
+    The queue clears and the hypothetical order fills at 250M, which is
+    after spawn plus the 100M horizon. No fill is emitted for that horizon
+    even though the consuming event arrives in the expiry iteration.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(250_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(not l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == -1 for l in spawned)
+
+
+def test_fifo_fill_time_used_when_confirming_cancel_arrives_after_horizon():
+    """The FILL fills the label. A confirming cancel after the deadline
+    does not move the fill time and does not revoke the fill.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=128),
+        _evt(150_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=3, flags=0),
+        _evt(250_000_000, "CANCEL", "BID", 23600, 0, "o1", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert spawned
+    assert all(l.filled_within_horizon for l in spawned)
+    assert all(l.time_to_fill_ns == 150_000_000 for l in spawned)
+
+
+def test_fifo_confirming_cancel_after_fill_does_not_double_debit():
+    """Auditor replay: ahead 5, FILL 2, confirming sized CANCEL 2, FILL 3.
+
+    The confirming cancel must not debit the tracked remainder a second
+    time. After FILL 3 the queue ahead is truly empty and the label sits
+    unfilled at the front. Only the next lot fills it, at that time.
+    """
+    book = Book()
+    book.apply(_evt(100_000_000, "ADD", "BID", 23600, 5, "o1", flags=128))
+    label = spawn_label(book, 100_000_000, side="BID", order_qty=1)
+    assert label is not None
+    assert label.remaining_ahead == 5
+
+    fill2 = _evt(110_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2)
+    assert label.on_event(fill2, book) is False
+    assert label.remaining_ahead == 3
+    book.apply(fill2)
+
+    confirming = _evt(120_000_000, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=2)
+    assert label.on_event(confirming, book) is False
+    assert label.remaining_ahead == 3
+    book.apply(confirming)
+    assert book.orders_by_id["o1"].quantity == 3
+
+    fill3 = _evt(130_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=3)
+    assert label.on_event(fill3, book) is False
+    assert label.remaining_ahead == 0
+    assert label.fill_time_ns == -1
+    book.apply(fill3)
+
+    fill1 = _evt(140_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1)
+    assert label.on_event(fill1, book) is True
+    assert label.fill_time_ns == 140_000_000
+
+
+def test_fifo_confirming_modify_after_fill_cannot_restore_consumed_lots():
+    """A same-price MODIFY sync is capped at the tracked remainder.
+
+    A FILL of 2 on quantity 5 leaves 3 tracked ahead while the book
+    still shows 5. A confirming MODIFY to 4 must not restore the 2
+    consumed lots to the tracked queue. FILL 3 then leaves the label
+    unfilled at the front, and one more lot fills it.
+    """
+    book = Book()
+    book.apply(_evt(100_000_000, "ADD", "BID", 23600, 5, "o1", flags=128))
+    label = spawn_label(book, 100_000_000, side="BID", order_qty=1)
+    assert label is not None
+
+    fill2 = _evt(110_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2)
+    assert label.on_event(fill2, book) is False
+    assert label.remaining_ahead == 3
+    book.apply(fill2)
+
+    modify4 = _evt(120_000_000, "MODIFY", "BID", 23600, 4, "o1")
+    assert label.on_event(modify4, book) is False
+    assert label.remaining_ahead == 3
+    book.apply(modify4)
+
+    fill3 = _evt(130_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=3)
+    assert label.on_event(fill3, book) is False
+    assert label.fill_time_ns == -1
+    book.apply(fill3)
+
+    fill1 = _evt(140_000_000, "FILL", "BID", 23600, 0, "resting2", fill_qty=1)
+    assert label.on_event(fill1, book) is True
+    assert label.fill_time_ns == 140_000_000
+
+
+def test_trade_aggressor_does_not_consume_and_fill_fills_passive_at_fill_time():
+    """Feed shape: TRADE carries the aggressor side, FILL the passive side.
+
+    A buy TRADE at the label price must not consume a BID label queue.
+    The following ASK FILL fills the ASK label at the FILL time, not at
+    the TRADE time, and leaves the BID label untouched. Both labels sit
+    at the same price here only to isolate side handling from price.
+    """
+    book = Book()
+    book.apply(_evt(100_000_000, "ADD", "BID", 23600, 1, "b1", flags=128))
+    book.apply(_evt(100_000_000, "ADD", "ASK", 23600, 1, "a1", flags=0))
+    bid_label = spawn_label(book, 100_000_000, side="BID", order_qty=1)
+    ask_label = spawn_label(book, 100_000_000, side="ASK", order_qty=1)
+    assert bid_label is not None and ask_label is not None
+
+    trade = _evt(110_000_000, "TRADE", "BID", 23600, 0, "agg1", fill_qty=2)
+    assert bid_label.on_event(trade, book) is False
+    assert ask_label.on_event(trade, book) is False
+    assert bid_label.remaining_ahead == 1
+    assert ask_label.remaining_ahead == 1
+    assert bid_label.fill_time_ns == -1
+    assert ask_label.fill_time_ns == -1
+    book.apply(trade)
+
+    ask_fill = _evt(120_000_000, "FILL", "ASK", 23600, 0, "a1", fill_qty=2)
+    assert bid_label.on_event(ask_fill, book) is False
+    assert bid_label.remaining_ahead == 1
+    assert bid_label.fill_time_ns == -1
+    assert ask_label.on_event(ask_fill, book) is True
+    assert ask_label.fill_time_ns == 120_000_000
+    book.apply(ask_fill)
+
+    bid_fill = _evt(130_000_000, "FILL", "BID", 23600, 0, "b1", fill_qty=2)
+    assert bid_label.on_event(bid_fill, book) is True
+    assert bid_label.fill_time_ns == 130_000_000
+
+
+def test_reconstruct_queue_one_tracker_per_origin_sparse_fill_exact_counts():
+    """One tracker per origin emits exactly one row per horizon.
+
+    The fill lands 2s after spawn, between the 1s and 5s deadlines.
+    The origin at 100M must yield exactly 3 rows: 100ms false, 1s false,
+    and 5s true with the fill time recorded.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(2_100_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+        _evt(6_100_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(
+        events,
+        horizons_ns=[100_000_000, 1_000_000_000, 5_000_000_000],
+        label_interval_ns=100_000_000,
+    )
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert len(spawned) == 3
+    by_horizon = {l.horizon_ns: l for l in spawned}
+    assert by_horizon[100_000_000].filled_within_horizon is False
+    assert by_horizon[100_000_000].time_to_fill_ns == -1
+    assert by_horizon[1_000_000_000].filled_within_horizon is False
+    assert by_horizon[1_000_000_000].time_to_fill_ns == -1
+    assert by_horizon[5_000_000_000].filled_within_horizon is True
+    assert by_horizon[5_000_000_000].time_to_fill_ns == 2_100_000_000
+
+
+def test_fifo_clear_book_invalidates_label():
+    """CLEAR_BOOK removes every resting order, so the label is invalidated.
+
+    After a clear and a rebuild at the same price, even with reused
+    order ids, FILL volume must not fill the invalidated label.
+    """
+    book = Book()
+    book.apply(_evt(100_000_000, "ADD", "BID", 23600, 2, "o1", flags=128))
+    label = spawn_label(book, 100_000_000, side="BID", order_qty=1)
+    assert label is not None
+    assert label.remaining_ahead == 2
+
+    clear = _evt(110_000_000, "CLEAR_BOOK", "NONE", 0, 0, "0")
+    assert label.on_event(clear, book) is False
+    assert label.invalidated is True
+    assert label.ahead_orders == {}
+    book.apply(clear)
+
+    book.apply(_evt(120_000_000, "ADD", "BID", 23600, 5, "o1", flags=0))
+    book.apply(_evt(121_000_000, "ADD", "BID", 23600, 5, "o2", flags=0))
+    fill = _evt(130_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=99)
+    assert label.on_event(fill, book) is False
+    assert label.fill_time_ns == -1
+
+
+def test_reconstruct_pair_fill_at_deadline_seen_before_expiry():
+    """A TRADE and its passive FILL share a timestamp at the deadline.
+
+    Expiry must wait for the FILL row in the same timestamp. The label
+    then fills at the deadline and emits filled inside the horizon.
+    """
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(200_000_000, "TRADE", "ASK", 23600, 0, "agg1", fill_qty=2, flags=0),
+        _evt(200_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=2, flags=0),
+        _evt(300_000_000, "ADD", "ASK", 23604, 5, "o_ask", flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert len(spawned) == 1
+    assert spawned[0].filled_within_horizon is True
+    assert spawned[0].time_to_fill_ns == 200_000_000
+
+
+def test_reconstruct_queue_exact_deadline_multi_fill_at_eof():
+    # One lot ahead. TRADE then FILL then FILL share the exact
+    # deadline timestamp, which is also the final timestamp.
+    # Only the second FILL completes the label. Filled is True.
+    events = [
+        _evt(100_000_000, "ADD", "BID", 23600, 1, "o1", flags=128),
+        _evt(200_000_000, "TRADE", "ASK", 23600, 0, "agg1", fill_qty=2, flags=0),
+        _evt(200_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=1, flags=0),
+        _evt(200_000_000, "FILL", "BID", 23600, 0, "o1", fill_qty=1, flags=0),
+    ]
+    labels = reconstruct_queue(events, horizons_ns=[100_000_000], label_interval_ns=100_000_000)
+    spawned = [l for l in labels if l.timestamp_ns == 100_000_000]
+    assert len(spawned) == 1
+    assert spawned[0].filled_within_horizon is True
+    assert spawned[0].time_to_fill_ns == 200_000_000
+
+
+def test_reconstruct_opening_auction_debits_ahead_and_excludes_overlapping_horizons(caplog):
+    bid = _evt(100, "ADD", "BID", 23604, 2, "b1", flags=128)
+    ask = _evt(100, "ADD", "ASK", 23596, 1, "a1")
+    auction = [
+        _evt(120, "TRADE", "NONE", 23600, 0, "0", fill_qty=3),
+        _evt(120, "FILL", "NONE", 23600, 0, "b1", fill_qty=1),
+        _evt(120, "FILL", "NONE", 23600, 0, "a1", fill_qty=1),
+        _evt(120, "FILL", "NONE", 23600, 0, "b1", fill_qty=1),
+        _evt(120, "FILL", "NONE", 23600, 0, "unmatched", fill_qty=2),
+    ]
+    book = Book()
+    book.apply(bid)
+    book.apply(ask)
+    bid_label = spawn_label(book, 100, side="BID")
+    ask_label = spawn_label(book, 100, side="ASK")
+    for event, expected in zip(auction, [(2, 1), (1, 1), (1, 0), (0, 0), (0, 0)]):
+        for label in (bid_label, ask_label):
+            assert not label.on_event(event, book)
+            assert label.hypothetical_remaining_qty == 1
+        assert (bid_label.remaining_ahead, ask_label.remaining_ahead) == expected
+        book.apply(event)
+
+    later = _evt(140, "FILL", "BID", 23604, 0, "b1", fill_qty=3)
+    labels = reconstruct_queue([bid, ask, *auction, later], horizons_ns=[10, 20, 30])
+    assert [(label.horizon_ns, label.filled_within_horizon) for label in labels] == [(10, False)]
+    assert "Excluded 1 label origin" in caplog.text
+
+
+def test_reconstruct_clear_book_emits_remaining_horizons_once():
+    bid = _evt(100, "ADD", "BID", 23600, 1, "b1", flags=128)
+    expire = _evt(110, "NONE", "NONE", 0, 0, "0")
+    fill = _evt(120, "FILL", "BID", 23600, 0, "b1", fill_qty=2)
+    clear = _evt(130, "CLEAR_BOOK", "NONE", 0, 0, "0")
+    horizons = [10, 50, 100]
+    live = reconstruct_queue([bid, expire], horizons_ns=horizons)
+    assert [label.horizon_ns for label in live] == [10]
+    assert len(reconstruct_queue([bid, clear], horizons_ns=[100])) == 1
+    for before_clear, expected in [([expire], -1), ([expire, fill], 120)]:
+        labels = reconstruct_queue([bid, *before_clear, clear], horizons_ns=horizons)
+        assert [(label.horizon_ns, label.time_to_fill_ns) for label in labels] == [
+            (10, -1), (50, expected), (100, expected),
+        ]

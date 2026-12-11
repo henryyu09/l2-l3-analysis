@@ -3,7 +3,7 @@
 import time as timelib
 from pathlib import Path
 from qsim.pipeline import load_day_mbo
-from qsim.l3_recon import Book, ActiveLabel, FillLabel, compute_removed_qty
+from qsim.l3_recon import Book, ActiveLabel, FillLabel, spawn_label
 from qsim.l2_features import extract_features
 import polars as pl
 
@@ -25,39 +25,27 @@ label_interval_ns = 100_000_000
 book = Book()
 active: list[ActiveLabel] = []
 completed: list[FillLabel] = []
+auction_excluded_origins = 0
 snapshot_rows: list[dict] = []
 next_label_time = events[0].timestamp_ns
 batch_dir = Path("output") / f"snap_batches_{date_str}"
 batch_dir.mkdir(parents=True, exist_ok=True)
 batch_idx = 0
 
-for event in events:
-    # queue tracking before book update
+for event_idx, event in enumerate(events):
+    # FIFO queue tracking before book update
     for label in active[:]:
-        if (event.action in ("MODIFY", "CANCEL", "FILL", "TRADE")
-            and event.side == "BID"
-            and event.price_tq == label.price_tq):
-            removed = compute_removed_qty(event, book)
-            label.remaining_ahead -= removed
-            if label.remaining_ahead <= 0 and label.fill_time_ns == -1:
-                label.fill_time_ns = event.timestamp_ns
+        label.on_event(event, book)
 
     book.apply(event)
 
     # new labels at interval + F_LAST
     if event.timestamp_ns >= next_label_time and (event.flags & 128):
-        if book.bids:
-            best_bid_price, bid_queue = book.bids.peekitem(-1)
-            total_qty = sum(order.quantity for order in bid_queue)
-            order_count = len(bid_queue)
-            for h in horizons_ns:
-                active.append(ActiveLabel(
-                    timestamp_ns=event.timestamp_ns,
-                    price_tq=best_bid_price,
-                    remaining_ahead=total_qty + order_qty,
-                    queue_position=order_count,
-                    total_queue_depth_ahead=total_qty,
-                ))
+        # One tracker per label origin. It emits one FillLabel per
+        # horizon at expiry below.
+        label = spawn_label(book, event.timestamp_ns, side="BID", order_qty=order_qty)
+        if label is not None:
+            active.append(label)
         next_label_time = event.timestamp_ns + label_interval_ns
 
     if event.flags & 128:
@@ -68,26 +56,48 @@ for event in events:
             snapshot_rows.clear()
             batch_idx += 1
 
-    for label in active[:]:
-        for h in horizons_ns:
-            if h not in label.emitted_horizons and event.timestamp_ns >= label.timestamp_ns + h:
-                label.emitted_horizons.add(h)
-                filled = label.fill_time_ns != -1
-                completed.append(FillLabel(
-                    timestamp_ns=label.timestamp_ns,
-                    side="BID",
-                    price_tq=label.price_tq,
-                    order_qty=order_qty,
-                    filled_within_horizon=filled,
-                    time_to_fill_ns=label.fill_time_ns if filled else -1,
-                    queue_position=label.queue_position,
-                    total_queue_depth_ahead=label.total_queue_depth_ahead,
-                    horizon_ns=h,
-                ))
-        if len(label.emitted_horizons) == len(horizons_ns):
-            active.remove(label)
+    # Expire only after the last row at this timestamp. TRADE and
+    # FILL rows share a timestamp, and a fill may complete at the
+    # exact deadline on a later FILL row of that timestamp.
+    next_is_same_ts = (
+        event_idx + 1 < len(events)
+        and events[event_idx + 1].timestamp_ns == event.timestamp_ns
+    )
+    # A clear resolves outcomes immediately, including any prior fill.
+    cleared = event.action == "CLEAR_BOOK"
+    if cleared or not next_is_same_ts:
+        for label in active[:]:
+            auction_ts = label.auction_censored_at_ns
+            for h in horizons_ns:
+                deadline = label.timestamp_ns + h
+                if h in label.emitted_horizons:
+                    continue
+                if auction_ts is not None and auction_ts <= deadline:
+                    continue
+                if cleared or deadline <= event.timestamp_ns:
+                    label.emitted_horizons.add(h)
+                    filled = (
+                        label.fill_time_ns != -1
+                        and label.fill_time_ns <= deadline
+                    )
+                    completed.append(FillLabel(
+                        timestamp_ns=label.timestamp_ns,
+                        side="BID",
+                        price_tq=label.price_tq,
+                        order_qty=order_qty,
+                        filled_within_horizon=filled,
+                        time_to_fill_ns=label.fill_time_ns if filled else -1,
+                        queue_position=label.queue_position,
+                        total_queue_depth_ahead=label.total_queue_depth_ahead,
+                        horizon_ns=h,
+                    ))
+            if auction_ts is not None and len(label.emitted_horizons) < len(horizons_ns):
+                auction_excluded_origins += 1
+            if auction_ts is not None or len(label.emitted_horizons) == len(horizons_ns):
+                active.remove(label)
 
 labels = completed
+print(f"Excluded {auction_excluded_origins} label origins with horizons overlapping the opening auction")
 print(f"Generated {len(labels)} FillLabels")
 print(f"Filled: {sum(1 for l in labels if l.filled_within_horizon)} / {len(labels)}")
 

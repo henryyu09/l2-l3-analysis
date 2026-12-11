@@ -1,9 +1,10 @@
 """L3 (MBO) order book reconstruction and L2 snapshot generation.
 """
 
+import logging
 from typing import Optional
 from sortedcontainers import SortedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from collections import deque
 import polars as pl
 
@@ -20,18 +21,171 @@ class OrderState:
 
 @dataclass
 class ActiveLabel:
-    """Internal tracker for a hypothetical order waiting to fill."""
+    """A hypothetical order resting behind tracked ahead orders at one price.
+
+    The hypothetical order joins the back of the queue at its spawn price.
+    Orders resting at that price at spawn are ahead of it. They are tracked
+    by order id in ahead_orders in FIFO order. Orders that arrive after
+    spawn sit behind the hypothetical order and are never tracked. Their
+    adds, cancels, shrinks, and size increases therefore cannot affect this
+    label. An ahead order moves behind the hypothetical order when it
+    changes price or increases in size at the same price. That rule matches
+    Databento priority loss semantics and the Book.apply modify rule.
+
+    Call on_event before Book.apply for each event. FILL volume at the
+    label side and price consumes the queue in FIFO order, ahead orders
+    first and then the hypothetical order. TRADE rows carry the aggressor
+    side and never consume a resting queue here. The FILL rows that follow
+    a TRADE carry the passive resting side, so they are the single
+    consumption source in continuous trading. A side-less execution marks an
+    opening auction. Identified FILLs debit only their own ahead orders, and
+    unresolved horizons that overlap the auction are excluded because auction
+    rows do not establish the hypothetical order's allocation. A cancel or
+    modify that empties the ahead queue only moves the hypothetical order to
+    the front of the queue. It does
+    not fill the label. Only a later FILL that reaches the hypothetical
+    order fills it, at that FILL event time. A CLEAR_BOOK event removes
+    every resting order, so it invalidates the label instead of leaving
+    it tracking pre-reset order ids.
+    """
+
     timestamp_ns: int
     price_tq: int
-    remaining_ahead: int # starts at total_queue_depth_ahead + 1
+    side: str = "BID"
+    order_qty: int = 1
+    ahead_orders: dict[str, int] = field(default_factory=dict)
+    hypothetical_remaining_qty: int | None = None
     fill_time_ns: int = -1
     queue_position: int = 0
     total_queue_depth_ahead: int = 0
     emitted_horizons: set = None
-    
+    invalidated: bool = False
+    auction_censored_at_ns: int | None = None
+
     def __post_init__(self):
         if self.emitted_horizons is None:
             self.emitted_horizons = set()
+        if self.hypothetical_remaining_qty is None:
+            self.hypothetical_remaining_qty = self.order_qty
+
+    @property
+    def remaining_ahead(self) -> int:
+        """Total quantity still ahead of the hypothetical order."""
+        return sum(self.ahead_orders.values())
+
+    def on_event(self, event: "L3Event", book: "Book") -> bool:
+        """Update the tracked ahead queue for one event.
+
+        The book must still hold its pre-event state. A MODIFY size increase
+        is judged against the resting quantity in the book. Returns True
+        only when this event fills the hypothetical order.
+        """
+        if self.fill_time_ns != -1 or self.invalidated:
+            return False
+
+        if event.action == "CLEAR_BOOK":
+            self.ahead_orders.clear()
+            self.invalidated = True
+            return False
+
+        if (
+            event.side == "NONE"
+            and event.action in ("TRADE", "FILL")
+            and event.fill_qty > 0
+        ):
+            if self.auction_censored_at_ns is None:
+                self.auction_censored_at_ns = event.timestamp_ns
+            # Ahead membership supplies the resting side and price, which
+            # can differ from the execution price on the FILL row.
+            if event.action == "FILL" and event.order_id in self.ahead_orders:
+                remaining = self.ahead_orders[event.order_id] - event.fill_qty
+                if remaining > 0:
+                    self.ahead_orders[event.order_id] = remaining
+                else:
+                    del self.ahead_orders[event.order_id]
+            return False
+
+        if self.auction_censored_at_ns is not None or event.side != self.side:
+            return False
+
+        if event.action == "TRADE":
+            # TRADE rows carry the aggressor side. The passive side fills
+            # are reported by the following FILL rows, so a TRADE alone
+            # must not consume any resting queue.
+            return False
+
+        if event.action == "FILL":
+            if event.price_tq != self.price_tq or event.fill_qty <= 0:
+                return False
+            qty = event.fill_qty
+            while qty > 0 and self.ahead_orders:
+                front_id = next(iter(self.ahead_orders))
+                front_qty = self.ahead_orders[front_id]
+                take = min(qty, front_qty)
+                qty -= take
+                if take == front_qty:
+                    del self.ahead_orders[front_id]
+                else:
+                    self.ahead_orders[front_id] = front_qty - take
+            if qty <= 0 or self.ahead_orders:
+                return False
+            self.hypothetical_remaining_qty -= min(qty, self.hypothetical_remaining_qty)
+            if self.hypothetical_remaining_qty > 0:
+                return False
+            self.fill_time_ns = event.timestamp_ns
+            return True
+
+        if event.action == "CANCEL":
+            ahead_qty = self.ahead_orders.get(event.order_id)
+            if ahead_qty is None:
+                return False
+            if event.cancel_qty > 0:
+                state = book.orders_by_id.get(event.order_id) if book is not None else None
+                if state is not None:
+                    # Reconcile against the post-cancel absolute quantity
+                    # implied by the pre-event book state. A confirming
+                    # cancel after a fill therefore cannot debit the same
+                    # lots a second time, and the min cap keeps a cancel
+                    # sync from ever increasing the tracked remainder.
+                    post_qty = max(state.quantity - event.cancel_qty, 0)
+                    synced = min(ahead_qty, post_qty)
+                else:
+                    synced = ahead_qty - min(event.cancel_qty, ahead_qty)
+            else:
+                synced = 0
+            if synced <= 0:
+                del self.ahead_orders[event.order_id]
+            else:
+                self.ahead_orders[event.order_id] = synced
+            return False
+
+        if event.action == "MODIFY":
+            if event.order_id not in self.ahead_orders:
+                return False
+            state = book.orders_by_id.get(event.order_id)
+            if state is None:
+                return False
+            if state.price_tq != self.price_tq or event.price_tq != self.price_tq:
+                del self.ahead_orders[event.order_id]
+                return False
+            if event.quantity > state.quantity:
+                # Size increase at the same price loses priority. The whole
+                # order moves behind the hypothetical order.
+                del self.ahead_orders[event.order_id]
+                return False
+            if event.quantity <= 0:
+                del self.ahead_orders[event.order_id]
+                return False
+            # Same price without a size increase keeps priority. Sync to
+            # the new resting quantity, capped at the tracked remainder.
+            # The cap stops a confirming modify from restoring lots that
+            # an earlier fill already consumed from the tracked queue.
+            self.ahead_orders[event.order_id] = min(
+                self.ahead_orders[event.order_id], event.quantity
+            )
+            return False
+
+        return False
     
 @dataclass
 class FillLabel:
@@ -277,6 +431,40 @@ class Book:
         return (price, sum(order.quantity for order in orders), len(orders))
 
 
+def spawn_label(
+    book: Book,
+    timestamp_ns: int,
+    side: str = "BID",
+    order_qty: int = 1,
+) -> ActiveLabel | None:
+    """Create a hypothetical order at the back of the touch queue on one side.
+
+    Every order resting at the touch price becomes an ahead order, keyed by
+    order id in FIFO order. Returns None when that side of the book is empty.
+    Call this once per label so each label owns a separate ahead dict.
+    """
+    if side == "BID":
+        if not book.bids:
+            return None
+        price_tq, queue = book.bids.peekitem(-1)
+    elif side == "ASK":
+        if not book.asks:
+            return None
+        price_tq, queue = book.asks.peekitem(0)
+    else:
+        return None
+    ahead_orders = {order.order_id: order.quantity for order in queue}
+    return ActiveLabel(
+        timestamp_ns=timestamp_ns,
+        price_tq=price_tq,
+        side=side,
+        order_qty=order_qty,
+        ahead_orders=ahead_orders,
+        queue_position=len(queue),
+        total_queue_depth_ahead=sum(ahead_orders.values()),
+    )
+
+
 def reconstruct_queue(
     events: list[L3Event],
     horizons_ns: list[int] = None,
@@ -290,61 +478,75 @@ def reconstruct_queue(
     book = Book()
     active: list[ActiveLabel] = []
     completed: list[FillLabel] = []
+    auction_excluded_origins = 0
     snapshot_rows: list[dict] = []
     next_label_time = events[0].timestamp_ns
     
-    for event in events: # track qty changes at each active label's price level
-        # check if event removes qty from level that active label is watching
+    for idx, event in enumerate(events):
+        # FIFO label tracking runs before the book applies the event.
         for label in active[:]:
-            if (event.action in ("MODIFY", "CANCEL", "FILL", "TRADE") and event.side == "BID" and event.price_tq == label.price_tq):
-                
-                removed = compute_removed_qty(event, book)
-                label.remaining_ahead -= removed
-                if label.remaining_ahead <= 0 and label.fill_time_ns == -1:
-                    label.fill_time_ns = event.timestamp_ns
+            label.on_event(event, book)
         
         book.apply(event)
         
         # generate new label at interval + F_LAST end
         if event.timestamp_ns >= next_label_time and (event.flags & 128):
-            if book.bids:
-                best_bid_price, bid_queue = book.bids.peekitem(-1)
-                total_qty = sum(order.quantity for order in bid_queue)
-                order_count = len(bid_queue)
-                
-                for h in horizons_ns:
-                    active.append(ActiveLabel(
-                        timestamp_ns=event.timestamp_ns,
-                        price_tq=best_bid_price,
-                        remaining_ahead=total_qty + order_qty,
-                        queue_position=order_count,
-                        total_queue_depth_ahead=total_qty,
-                    ))
-                
+            # One tracker per label origin. It emits one FillLabel per
+            # horizon at expiry below.
+            label = spawn_label(book, event.timestamp_ns, side="BID", order_qty=order_qty)
+            if label is not None:
+                active.append(label)
             next_label_time = event.timestamp_ns + label_interval_ns
             
         if event.flags & 128:
             snapshot_rows.append(book.snapshot(timestamp_ns=event.timestamp_ns))
             
-        # check for expired horizons
-        for label in active[:]:
-            for h in horizons_ns:
-                if h not in label.emitted_horizons and event.timestamp_ns >= label.timestamp_ns + h:
-                    label.emitted_horizons.add(h)
-                    filled = label.fill_time_ns != -1
-                    completed.append(FillLabel(
-                        timestamp_ns=label.timestamp_ns,
-                        side="BID",
-                        price_tq=label.price_tq,
-                        order_qty=order_qty,
-                        filled_within_horizon=filled,
-                        time_to_fill_ns=label.fill_time_ns if filled else -1,
-                        queue_position=label.queue_position,
-                        total_queue_depth_ahead=label.total_queue_depth_ahead,
-                        horizon_ns=h,
-                    ))
-                    if len(label.emitted_horizons) == len(horizons_ns):
-                        active.remove(label)
+        # Expire horizons only after the last row at this timestamp.
+        # All rows at one timestamp (for example TRADE then several
+        # FILL rows) must finish first, so a fill that completes at
+        # the exact deadline counts as filled. At stream end the
+        # final timestamp has no next row, so expiry runs there too.
+        next_is_same_ts = (
+            idx + 1 < len(events)
+            and events[idx + 1].timestamp_ns == event.timestamp_ns
+        )
+        # A clear resolves outcomes immediately, including any prior fill.
+        cleared = event.action == "CLEAR_BOOK"
+        if cleared or not next_is_same_ts:
+            for label in active[:]:
+                auction_ts = label.auction_censored_at_ns
+                for h in horizons_ns:
+                    deadline = label.timestamp_ns + h
+                    if h in label.emitted_horizons:
+                        continue
+                    if auction_ts is not None and auction_ts <= deadline:
+                        continue
+                    if cleared or deadline <= event.timestamp_ns:
+                        label.emitted_horizons.add(h)
+                        filled = (
+                            label.fill_time_ns != -1
+                            and label.fill_time_ns <= deadline
+                        )
+                        completed.append(FillLabel(
+                            timestamp_ns=label.timestamp_ns,
+                            side="BID",
+                            price_tq=label.price_tq,
+                            order_qty=order_qty,
+                            filled_within_horizon=filled,
+                            time_to_fill_ns=label.fill_time_ns if filled else -1,
+                            queue_position=label.queue_position,
+                            total_queue_depth_ahead=label.total_queue_depth_ahead,
+                            horizon_ns=h,
+                        ))
+                if auction_ts is not None and len(label.emitted_horizons) < len(horizons_ns):
+                    auction_excluded_origins += 1
+                if auction_ts is not None or len(label.emitted_horizons) == len(horizons_ns):
+                    active.remove(label)
+    if auction_excluded_origins:
+        logging.getLogger(__name__).warning(
+            "Excluded %d label origin(s) with horizons overlapping the opening auction",
+            auction_excluded_origins,
+        )
     return completed
     
 def compute_removed_qty(event: L3Event, book: Book) -> int:
@@ -366,8 +568,10 @@ def compute_removed_qty(event: L3Event, book: Book) -> int:
         if state.price_tq != event.price_tq:
             return old_qty # entire order leaves level
         elif new_qty > old_qty:
-            # MODIFY with size increase at same price means order stays but gets pushed back
-            return -(new_qty - old_qty)
+            # Size increase at the same price loses priority. The full resting
+            # quantity leaves its ahead position and moves behind any
+            # hypothetical order at this price.
+            return old_qty
         elif new_qty < old_qty:
             return old_qty - new_qty # partial removal
         return 0
