@@ -2,6 +2,8 @@
 
 import importlib.metadata
 import importlib.util
+import json
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -134,6 +136,21 @@ def test_select_outright_only_and_failures():
         select_instrument_ids(imap, "ESU4-ESZ4")
     with pytest.raises(ValueError, match="No instrument_id"):
         select_instrument_ids(imap, "ESM4")
+
+
+def test_select_esh5_exact_symbol_excludes_spreads_and_other_expiries():
+    bear_map = {
+        777001: "ESH5",
+        777002: "ESM5",
+        777003: "ESZ4",
+        777004: "ESH5-ESM5",
+        118: "ESU4",
+    }
+    assert classify_symbol("ESH5") == "outright"
+    assert contract_expiry("ESH5") == (2025, 3)
+    assert select_instrument_ids(bear_map, "ESH5") == {777001}
+    with pytest.raises(ValueError, match="No instrument_id"):
+        select_instrument_ids(bear_map, "ESH9")
 
 
 def test_iter_selected_rows_filters_spreads_and_others():
@@ -331,6 +348,111 @@ def _encode_dbn_bytes(specs):
         )
         chunks.append(bytes(msg))
     return b"".join(chunks)
+
+
+
+_ESH5_BASE_TS = 1739746800000000000
+_ESH5_ID = 777001
+_ESM5_ID = 777002
+_ESZ4_ID = 777003
+_ESH5_SPREAD_ID = 777004
+
+
+def _encode_esh5_dbn_bytes(specs):
+    from databento_dbn import Action, MBOMsg, Metadata, Schema, SType, Side
+
+    actions = {
+        "A": Action.ADD,
+        "M": Action.MODIFY,
+        "C": Action.CANCEL,
+        "R": Action.CLEAR,
+        "T": Action.TRADE,
+        "F": Action.FILL,
+        "N": Action.NONE,
+    }
+    sides = {"B": Side.BID, "A": Side.ASK, "N": Side.NONE}
+
+    def mapping(raw_symbol, instrument_id):
+        interval = SimpleNamespace(
+            start_date=date(2025, 2, 16),
+            end_date=date(2025, 2, 17),
+            symbol=str(instrument_id),
+        )
+        return SimpleNamespace(raw_symbol=raw_symbol, intervals=[interval])
+
+    metadata = Metadata(
+        dataset="GLBX.MDP3",
+        start=_ESH5_BASE_TS,
+        stype_in=SType.PARENT,
+        stype_out=SType.INSTRUMENT_ID,
+        schema=Schema.MBO,
+        symbols=["ES.FUT"],
+        mappings=[
+            mapping("ESH5", _ESH5_ID),
+            mapping("ESM5", _ESM5_ID),
+            mapping("ESZ4", _ESZ4_ID),
+            mapping("ESH5-ESM5", _ESH5_SPREAD_ID),
+        ],
+        end=_ESH5_BASE_TS + 86_400_000_000_000,
+    )
+    chunks = [metadata.encode()]
+    for ts_offset, action, side, price, size, order_id, flags, instrument_id in specs:
+        ts = _ESH5_BASE_TS + ts_offset
+        msg = MBOMsg(
+            publisher_id=1,
+            instrument_id=instrument_id,
+            ts_event=ts,
+            order_id=order_id,
+            price=price,
+            size=size,
+            action=actions[action],
+            side=sides[side],
+            ts_recv=ts,
+            flags=flags,
+        )
+        chunks.append(bytes(msg))
+    return b"".join(chunks)
+
+
+def test_real_dbn_roundtrip_esh5_target_excludes_other_expiries_and_spread(tmp_path):
+    specs = [
+        (1000, "A", "B", BID_RAW, 10, 6001, 0, _ESH5_ID),
+        (2000, "A", "A", ASK_RAW, 6, 6002, 128, _ESH5_ID),
+        (3000, "A", "B", BID_RAW, 99, 6003, 0, _ESM5_ID),
+        (4000, "A", "B", BID_RAW, 88, 6004, 0, _ESH5_SPREAD_ID),
+        (5000, "A", "A", ASK_RAW, 77, 6005, 0, _ESZ4_ID),
+        (6000, "C", "B", BID_RAW, 4, 6001, 128, _ESH5_ID),
+    ]
+    dbn_path = tmp_path / "glbx-mdp3-20250216.mbo.dbn"
+    dbn_path.write_bytes(_encode_esh5_dbn_bytes(specs))
+    out_path = tmp_path / "esh5-converted.parquet"
+    report = convert_dbn_file(str(dbn_path), str(out_path), target_symbol="ESH5", chunk_rows=2)
+    assert report["target_symbol"] == "ESH5"
+    assert report["target_expiry_year"] == 2025
+    assert report["target_expiry_month"] == 3
+    assert report["selected_instrument_ids"] == [_ESH5_ID]
+    assert report["selected_records"] == 3
+    assert report["output_rows"] == 3
+    assert report["mapped_outright"] >= 3
+    assert report["mapped_spreads"] == 1
+    assert report["excluded_by_kind"] == {"outright": 2, "spread": 1}
+    assert int(report["excluded_by_kind"]["spread"]) == 1
+
+    instruments = {row["instrument_id"]: row for row in report["instruments"]}
+    assert instruments[_ESH5_ID]["symbol"] == "ESH5"
+    assert instruments[_ESH5_ID]["selected"] is True
+    assert instruments[_ESM5_ID]["selected"] is False
+    assert instruments[_ESH5_SPREAD_ID]["kind"] == "spread"
+
+    events = list(stream_day_mbo(str(out_path), symbol="ESH5"))
+    assert [e.action for e in events] == ["ADD", "ADD", "CANCEL"]
+    assert all(e.instrument_id == _ESH5_ID for e in events)
+    assert events[0].price_tq == 22010
+    assert events[2].cancel_qty == 4
+    assert validate_touch_totals(events)["mismatches"] == 0
+
+    with pytest.raises(ValueError, match="No instrument_id"):
+        select_instrument_ids({row["instrument_id"]: row["symbol"] for row in report["instruments"]}, "ESU4")
 
 
 def test_validate_touch_totals_counts_crossed_only_at_boundaries():
@@ -561,3 +683,203 @@ def test_gate_verdict_states_scope_and_library_versions(tmp_path):
     assert libs["python"] == sys.version.split()[0]
     assert libs["databento-dbn"] in full_text
     assert "Pinned gate environment" in full_text
+
+
+# --- Bear-leg verify runner (results/run_bear_verify.py) ---
+# These tests load the runner deliverable by path and fail loudly (never skip)
+# when it is absent, so a clean checkout without the deliverables cannot pass.
+
+_BEAR_VERIFY_PATH = Path(__file__).resolve().parent.parent / "results" / "run_bear_verify.py"
+
+
+def _load_bear_verify_module():
+    assert _BEAR_VERIFY_PATH.is_file(), "bear verify runner missing: " + str(_BEAR_VERIFY_PATH)
+    spec = importlib.util.spec_from_file_location("run_bear_verify_under_test", _BEAR_VERIFY_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _write_bear_bundle(bundle_dir, *, skip_date=None, overrides=None):
+    from datetime import timedelta
+
+    import zstandard as zstd
+    from databento_dbn import Action, MBOMsg, Metadata, Schema, SType, Side
+
+    runner = _load_bear_verify_module()
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    for file_date in runner.expected_file_dates():
+        if file_date == skip_date:
+            continue
+        clip_start, clip_end = runner.clipped_bounds_ns(file_date)
+        fields = (overrides or {}).get(file_date, {})
+        pairs = fields.get("mappings", [("ESH5", _ESH5_ID), ("ESM5", _ESM5_ID)])
+
+        def mapping(raw_symbol, instrument_id):
+            interval = SimpleNamespace(
+                start_date=file_date,
+                end_date=file_date + timedelta(days=1),
+                symbol=str(instrument_id),
+            )
+            return SimpleNamespace(raw_symbol=raw_symbol, intervals=[interval])
+
+        metadata = Metadata(
+            dataset="GLBX.MDP3",
+            start=fields.get("start", clip_start),
+            stype_in=fields.get("stype_in", SType.PARENT),
+            stype_out=fields.get("stype_out", SType.INSTRUMENT_ID),
+            schema=Schema.MBO,
+            symbols=fields.get("symbols", ["ES.FUT"]),
+            mappings=[mapping(*pair) for pair in pairs],
+            end=fields.get("end", clip_end),
+        )
+        ts = clip_start + 1000
+        msg = MBOMsg(
+            publisher_id=1,
+            instrument_id=_ESH5_ID,
+            ts_event=ts,
+            order_id=1,
+            price=BID_RAW,
+            size=1,
+            action=Action.ADD,
+            side=Side.BID,
+            ts_recv=ts,
+            flags=0,
+        )
+        raw = metadata.encode() + bytes(msg)
+        compressed = zstd.ZstdCompressor(level=3).compress(raw)
+        (bundle_dir / ("glbx-mdp3-%s.mbo.dbn.zst" % file_date.strftime("%Y%m%d"))).write_bytes(compressed)
+    return bundle_dir
+
+
+def _run_bear_verify(bundle_dir, output_path):
+    runner = _load_bear_verify_module()
+    return runner.main([str(bundle_dir), "--output", str(output_path)])
+
+
+def test_bear_verify_passes_correct_synthetic_bundle(tmp_path):
+    bundle = _write_bear_bundle(tmp_path / "bundle")
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 0
+    summary = json.loads(out.read_text())
+    assert summary["verdict"] == "PASS"
+    assert summary["expected_file_count"] == 22
+    assert summary["expected_trading_day_count"] == 18
+    assert summary["plan_quoted_records"] == 390656429
+    assert summary["delivered_records_counted"] is None
+
+
+def test_bear_verify_fails_raw_symbol_order_first_file(tmp_path):
+    from databento_dbn import SType
+
+    bundle = _write_bear_bundle(
+        tmp_path / "bundle",
+        overrides={date(2025, 2, 16): {"symbols": ["ESH5"], "stype_in": SType.RAW_SYMBOL}},
+    )
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 1
+    summary = json.loads(out.read_text())
+    assert summary["verdict"] == "FAIL"
+    errors = "\n".join(summary["errors"])
+    assert "glbx-mdp3-20250216.mbo.dbn.zst" in errors
+    assert "symbols" in errors
+    assert "stype_in" in errors
+
+
+def test_bear_verify_missing_or_empty_dir_exit_2(tmp_path):
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(tmp_path / "does-not-exist", out) == 2
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert _run_bear_verify(empty, out) == 2
+
+
+def test_bear_verify_missing_one_file_exit_1(tmp_path):
+    bundle = _write_bear_bundle(tmp_path / "bundle", skip_date=date(2025, 3, 7))
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 1
+    summary = json.loads(out.read_text())
+    assert summary["missing_dates"] == ["2025-03-07"]
+
+
+def test_bear_verify_sessions_use_modeled_closes_with_friday_exception():
+    runner = _load_bear_verify_module()
+    sessions = {s["trading_day"]: s for s in runner.trading_sessions()}
+    assert all(s["close_is_modeled"] is True for s in sessions.values())
+    assert all("Modeled close" in s["close_label"] for s in sessions.values())
+    for friday in ("2025-02-21", "2025-02-28", "2025-03-07"):
+        assert sessions[friday]["close_ct_time_modeled"] == "16:45"
+        assert sessions[friday]["is_friday_exception_close"] is True
+        assert sessions[friday]["close_utc"].endswith("T22:45:00Z")
+    assert sessions["2025-03-12"]["close_ct_time_modeled"] == "16:00"
+    holiday = sessions["2025-02-17"]
+    assert holiday["is_holiday_session"] is True
+    assert holiday["close_verification"] == "unverified_modeled"
+    assert "unverified" in holiday["close_label"]
+
+
+@pytest.mark.parametrize(
+    ("file_date", "start_offset", "end_offset", "verdict", "fields"),
+    [
+        (date(2025, 3, 7), 20 * 3600 * 10**9, -3 * 3600 * 10**9, "UNVERIFIED", ("start", "end")),
+        (date(2025, 2, 16), 10**9, 0, "FAIL", ("start",)),
+        (date(2025, 3, 12), 0, -1, "FAIL", ("end",)),
+        (date(2025, 3, 7), -1, 0, "FAIL", ("start",)),
+        (date(2025, 3, 7), 0, None, "FAIL", ("end",)),
+    ],
+    ids=["inward-middle", "late-first", "early-last", "outside-middle", "missing-end"],
+)
+def test_bear_verify_rejects_nonmatching_split_bounds(
+    tmp_path, file_date, start_offset, end_offset, verdict, fields
+):
+    start, end = _load_bear_verify_module().clipped_bounds_ns(file_date)
+    bundle = _write_bear_bundle(
+        tmp_path / "bundle",
+        overrides={file_date: {"start": start + start_offset, "end": None if end_offset is None else end + end_offset}},
+    )
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 1
+    summary = json.loads(out.read_text())
+    assert summary["verdict"] == verdict
+    diagnostics = "\n".join(summary["errors"] + summary.get("coverage_warnings", []))
+    assert f"glbx-mdp3-{file_date:%Y%m%d}.mbo.dbn.zst" in diagnostics
+    for field in fields:
+        assert f"metadata_{field}_ns" in diagnostics
+
+
+def test_bear_verify_rejects_missing_esh5_and_removed_target_override(tmp_path):
+    runner = _load_bear_verify_module()
+    bundle = _write_bear_bundle(
+        tmp_path / "bundle",
+        overrides={day: {"mappings": [("ESM5", _ESM5_ID)]} for day in runner.expected_file_dates()},
+    )
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 1
+    summary = json.loads(out.read_text())
+    assert summary["verdict"] == "FAIL"
+    assert "target symbol ESH5 is absent" in summary["errors"][0]
+
+    result = subprocess.run(
+        [sys.executable, str(_BEAR_VERIFY_PATH), str(bundle), "--target", "ESM5"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "unrecognized arguments: --target ESM5" in result.stderr
+    assert "PASS" not in result.stdout
+    assert not (bundle / "bear-verify-summary.json").exists()
+
+
+def test_bear_verify_checks_stype_out_before_interpreting_mappings(tmp_path):
+    from databento_dbn import SType
+
+    bundle = _write_bear_bundle(
+        tmp_path / "bundle",
+        overrides={date(2025, 2, 16): {"stype_out": SType.RAW_SYMBOL, "mappings": [("ESH5", "ESH5")]}},
+    )
+    out = tmp_path / "summary.json"
+    assert _run_bear_verify(bundle, out) == 1
+    summary = json.loads(out.read_text())
+    assert summary["verdict"] == "FAIL"
+    assert "glbx-mdp3-20250216.mbo.dbn.zst: stype_out is raw_symbol" in summary["errors"][0]

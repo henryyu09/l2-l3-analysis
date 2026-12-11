@@ -1,0 +1,764 @@
+{
+  "verdict": "NOT_RUN",
+  "reason": "No bear bundle exists yet. Run results/run_bear_verify.py on the downloaded bundle directory after purchase.",
+  "target_symbol": "ESH5",
+  "plan_quoted_records": 390656429,
+  "plan_quoted_records_source": "docs/expansion-plan.md purchase table, ESH25 bear leg row (plan quote only)",
+  "delivered_records_counted": null,
+  "delivered_records_note": "Delivered records were not counted by this metadata-only verifier. Ticket 8 ingestion must count delivered records and compare that count with plan_quoted_records.",
+  "expected_order": {
+    "symbols": [
+      "ES.FUT"
+    ],
+    "stype_in": "parent",
+    "stype_out": "instrument_id",
+    "dataset": "GLBX.MDP3",
+    "schema": "mbo"
+  },
+  "frozen_window": {
+    "start_ns": 1739746800000000000,
+    "end_ns_exclusive": 1741813200000000000,
+    "start_utc": "2025-02-16T23:00:00Z",
+    "end_exclusive_utc": "2025-03-12T21:00:00Z",
+    "source": "docs/expansion-plan.md purchase table, ESH25 bear leg row"
+  },
+  "expected_file_count": 22,
+  "expected_files": [
+    "2025-02-16",
+    "2025-02-17",
+    "2025-02-18",
+    "2025-02-19",
+    "2025-02-20",
+    "2025-02-21",
+    "2025-02-23",
+    "2025-02-24",
+    "2025-02-25",
+    "2025-02-26",
+    "2025-02-27",
+    "2025-02-28",
+    "2025-03-02",
+    "2025-03-03",
+    "2025-03-04",
+    "2025-03-05",
+    "2025-03-06",
+    "2025-03-07",
+    "2025-03-09",
+    "2025-03-10",
+    "2025-03-11",
+    "2025-03-12"
+  ],
+  "expected_trading_day_count": 18,
+  "expected_trading_days": [
+    "2025-02-17",
+    "2025-02-18",
+    "2025-02-19",
+    "2025-02-20",
+    "2025-02-21",
+    "2025-02-24",
+    "2025-02-25",
+    "2025-02-26",
+    "2025-02-27",
+    "2025-02-28",
+    "2025-03-03",
+    "2025-03-04",
+    "2025-03-05",
+    "2025-03-06",
+    "2025-03-07",
+    "2025-03-10",
+    "2025-03-11",
+    "2025-03-12"
+  ],
+  "files_checked": 0,
+  "files": [],
+  "per_file_target_ids": {},
+  "missing_dates": [],
+  "extra_dates": [],
+  "trading_sessions": [
+    {
+      "trading_day": "2025-02-17",
+      "open_ct_date": "2025-02-16",
+      "open_utc": "2025-02-16T23:00:00Z",
+      "open_ns": 1739746800000000000,
+      "close_utc": "2025-02-17T22:00:00Z",
+      "close_ns": 1739829600000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close); holiday-session close is unverified and modeled only - actual Presidents Day ES close is not established by repo evidence",
+      "close_verification": "unverified_modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": true,
+      "holiday_label": "Washington Birthday federal holiday session - Globex trades, cash market closed (plan session rule)"
+    },
+    {
+      "trading_day": "2025-02-18",
+      "open_ct_date": "2025-02-17",
+      "open_utc": "2025-02-17T23:00:00Z",
+      "open_ns": 1739833200000000000,
+      "close_utc": "2025-02-18T22:00:00Z",
+      "close_ns": 1739916000000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-19",
+      "open_ct_date": "2025-02-18",
+      "open_utc": "2025-02-18T23:00:00Z",
+      "open_ns": 1739919600000000000,
+      "close_utc": "2025-02-19T22:00:00Z",
+      "close_ns": 1740002400000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-20",
+      "open_ct_date": "2025-02-19",
+      "open_utc": "2025-02-19T23:00:00Z",
+      "open_ns": 1740006000000000000,
+      "close_utc": "2025-02-20T22:00:00Z",
+      "close_ns": 1740088800000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-21",
+      "open_ct_date": "2025-02-20",
+      "open_utc": "2025-02-20T23:00:00Z",
+      "open_ns": 1740092400000000000,
+      "close_utc": "2025-02-21T22:45:00Z",
+      "close_ns": 1740177900000000000,
+      "close_ct_time_modeled": "16:45",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:45 CT (plan session model, not a confirmed exchange close); Friday 16:45 CT exception from the plan session rule",
+      "close_verification": "modeled",
+      "is_friday_exception_close": true,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-24",
+      "open_ct_date": "2025-02-23",
+      "open_utc": "2025-02-23T23:00:00Z",
+      "open_ns": 1740351600000000000,
+      "close_utc": "2025-02-24T22:00:00Z",
+      "close_ns": 1740434400000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-25",
+      "open_ct_date": "2025-02-24",
+      "open_utc": "2025-02-24T23:00:00Z",
+      "open_ns": 1740438000000000000,
+      "close_utc": "2025-02-25T22:00:00Z",
+      "close_ns": 1740520800000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-26",
+      "open_ct_date": "2025-02-25",
+      "open_utc": "2025-02-25T23:00:00Z",
+      "open_ns": 1740524400000000000,
+      "close_utc": "2025-02-26T22:00:00Z",
+      "close_ns": 1740607200000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-27",
+      "open_ct_date": "2025-02-26",
+      "open_utc": "2025-02-26T23:00:00Z",
+      "open_ns": 1740610800000000000,
+      "close_utc": "2025-02-27T22:00:00Z",
+      "close_ns": 1740693600000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-02-28",
+      "open_ct_date": "2025-02-27",
+      "open_utc": "2025-02-27T23:00:00Z",
+      "open_ns": 1740697200000000000,
+      "close_utc": "2025-02-28T22:45:00Z",
+      "close_ns": 1740782700000000000,
+      "close_ct_time_modeled": "16:45",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:45 CT (plan session model, not a confirmed exchange close); Friday 16:45 CT exception from the plan session rule",
+      "close_verification": "modeled",
+      "is_friday_exception_close": true,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-03",
+      "open_ct_date": "2025-03-02",
+      "open_utc": "2025-03-02T23:00:00Z",
+      "open_ns": 1740956400000000000,
+      "close_utc": "2025-03-03T22:00:00Z",
+      "close_ns": 1741039200000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-04",
+      "open_ct_date": "2025-03-03",
+      "open_utc": "2025-03-03T23:00:00Z",
+      "open_ns": 1741042800000000000,
+      "close_utc": "2025-03-04T22:00:00Z",
+      "close_ns": 1741125600000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-05",
+      "open_ct_date": "2025-03-04",
+      "open_utc": "2025-03-04T23:00:00Z",
+      "open_ns": 1741129200000000000,
+      "close_utc": "2025-03-05T22:00:00Z",
+      "close_ns": 1741212000000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-06",
+      "open_ct_date": "2025-03-05",
+      "open_utc": "2025-03-05T23:00:00Z",
+      "open_ns": 1741215600000000000,
+      "close_utc": "2025-03-06T22:00:00Z",
+      "close_ns": 1741298400000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-07",
+      "open_ct_date": "2025-03-06",
+      "open_utc": "2025-03-06T23:00:00Z",
+      "open_ns": 1741302000000000000,
+      "close_utc": "2025-03-07T22:45:00Z",
+      "close_ns": 1741387500000000000,
+      "close_ct_time_modeled": "16:45",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:45 CT (plan session model, not a confirmed exchange close); Friday 16:45 CT exception from the plan session rule",
+      "close_verification": "modeled",
+      "is_friday_exception_close": true,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-10",
+      "open_ct_date": "2025-03-09",
+      "open_utc": "2025-03-09T22:00:00Z",
+      "open_ns": 1741557600000000000,
+      "close_utc": "2025-03-10T21:00:00Z",
+      "close_ns": 1741640400000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-11",
+      "open_ct_date": "2025-03-10",
+      "open_utc": "2025-03-10T22:00:00Z",
+      "open_ns": 1741644000000000000,
+      "close_utc": "2025-03-11T21:00:00Z",
+      "close_ns": 1741726800000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    },
+    {
+      "trading_day": "2025-03-12",
+      "open_ct_date": "2025-03-11",
+      "open_utc": "2025-03-11T22:00:00Z",
+      "open_ns": 1741730400000000000,
+      "close_utc": "2025-03-12T21:00:00Z",
+      "close_ns": 1741813200000000000,
+      "close_ct_time_modeled": "16:00",
+      "close_is_modeled": true,
+      "close_label": "Modeled close 16:00 CT (plan session model, not a confirmed exchange close)",
+      "close_verification": "modeled",
+      "is_friday_exception_close": false,
+      "is_holiday_session": false,
+      "holiday_label": null
+    }
+  ],
+  "flags": {
+    "2025-02-16": {
+      "file_date_utc": "2025-02-16",
+      "weekday": "Sunday",
+      "is_sunday_file": true,
+      "is_partial_first_file": true,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-17"
+      ],
+      "trading_day_probes": {
+        "2025-02-17": "2025-02-17"
+      },
+      "holiday_trading_days_touched": [
+        "2025-02-17"
+      ],
+      "holiday_flag": true,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-17": {
+      "file_date_utc": "2025-02-17",
+      "weekday": "Monday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-17",
+        "2025-02-18"
+      ],
+      "trading_day_probes": {
+        "2025-02-17": "2025-02-17",
+        "2025-02-18": "2025-02-18"
+      },
+      "holiday_trading_days_touched": [
+        "2025-02-17"
+      ],
+      "holiday_flag": true,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-18": {
+      "file_date_utc": "2025-02-18",
+      "weekday": "Tuesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-18",
+        "2025-02-19"
+      ],
+      "trading_day_probes": {
+        "2025-02-18": "2025-02-18",
+        "2025-02-19": "2025-02-19"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-19": {
+      "file_date_utc": "2025-02-19",
+      "weekday": "Wednesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-19",
+        "2025-02-20"
+      ],
+      "trading_day_probes": {
+        "2025-02-19": "2025-02-19",
+        "2025-02-20": "2025-02-20"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-20": {
+      "file_date_utc": "2025-02-20",
+      "weekday": "Thursday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-20",
+        "2025-02-21"
+      ],
+      "trading_day_probes": {
+        "2025-02-20": "2025-02-20",
+        "2025-02-21": "2025-02-21"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-21": {
+      "file_date_utc": "2025-02-21",
+      "weekday": "Friday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-21"
+      ],
+      "trading_day_probes": {
+        "2025-02-21": "2025-02-21"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-23": {
+      "file_date_utc": "2025-02-23",
+      "weekday": "Sunday",
+      "is_sunday_file": true,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-24"
+      ],
+      "trading_day_probes": {
+        "2025-02-24": "2025-02-24"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-24": {
+      "file_date_utc": "2025-02-24",
+      "weekday": "Monday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-24",
+        "2025-02-25"
+      ],
+      "trading_day_probes": {
+        "2025-02-24": "2025-02-24",
+        "2025-02-25": "2025-02-25"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-25": {
+      "file_date_utc": "2025-02-25",
+      "weekday": "Tuesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-25",
+        "2025-02-26"
+      ],
+      "trading_day_probes": {
+        "2025-02-25": "2025-02-25",
+        "2025-02-26": "2025-02-26"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-26": {
+      "file_date_utc": "2025-02-26",
+      "weekday": "Wednesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-26",
+        "2025-02-27"
+      ],
+      "trading_day_probes": {
+        "2025-02-26": "2025-02-26",
+        "2025-02-27": "2025-02-27"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-27": {
+      "file_date_utc": "2025-02-27",
+      "weekday": "Thursday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-27",
+        "2025-02-28"
+      ],
+      "trading_day_probes": {
+        "2025-02-27": "2025-02-27",
+        "2025-02-28": "2025-02-28"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-02-28": {
+      "file_date_utc": "2025-02-28",
+      "weekday": "Friday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-02-28"
+      ],
+      "trading_day_probes": {
+        "2025-02-28": "2025-02-28"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-02": {
+      "file_date_utc": "2025-03-02",
+      "weekday": "Sunday",
+      "is_sunday_file": true,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-03"
+      ],
+      "trading_day_probes": {
+        "2025-03-03": "2025-03-03"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-03": {
+      "file_date_utc": "2025-03-03",
+      "weekday": "Monday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-03",
+        "2025-03-04"
+      ],
+      "trading_day_probes": {
+        "2025-03-03": "2025-03-03",
+        "2025-03-04": "2025-03-04"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-04": {
+      "file_date_utc": "2025-03-04",
+      "weekday": "Tuesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-04",
+        "2025-03-05"
+      ],
+      "trading_day_probes": {
+        "2025-03-04": "2025-03-04",
+        "2025-03-05": "2025-03-05"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-05": {
+      "file_date_utc": "2025-03-05",
+      "weekday": "Wednesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-05",
+        "2025-03-06"
+      ],
+      "trading_day_probes": {
+        "2025-03-05": "2025-03-05",
+        "2025-03-06": "2025-03-06"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-06": {
+      "file_date_utc": "2025-03-06",
+      "weekday": "Thursday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-06",
+        "2025-03-07"
+      ],
+      "trading_day_probes": {
+        "2025-03-06": "2025-03-06",
+        "2025-03-07": "2025-03-07"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-07": {
+      "file_date_utc": "2025-03-07",
+      "weekday": "Friday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-07"
+      ],
+      "trading_day_probes": {
+        "2025-03-07": "2025-03-07"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-09": {
+      "file_date_utc": "2025-03-09",
+      "weekday": "Sunday",
+      "is_sunday_file": true,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-10"
+      ],
+      "trading_day_probes": {
+        "2025-03-10": "2025-03-10"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": true,
+      "dst_labels": [
+        "Central Time offset changes on this UTC date (spring forward)",
+        "Trading day 2025-03-10 opens Sun 2025-03-09 17:00 CDT = 22:00Z, one hour earlier in UTC than standard time Sundays (23:00Z)"
+      ]
+    },
+    "2025-03-10": {
+      "file_date_utc": "2025-03-10",
+      "weekday": "Monday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-10",
+        "2025-03-11"
+      ],
+      "trading_day_probes": {
+        "2025-03-10": "2025-03-10",
+        "2025-03-11": "2025-03-11"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": [
+        "Trading day 2025-03-10 opens Sun 2025-03-09 17:00 CDT = 22:00Z, one hour earlier in UTC than standard time Sundays (23:00Z)"
+      ]
+    },
+    "2025-03-11": {
+      "file_date_utc": "2025-03-11",
+      "weekday": "Tuesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": false,
+      "trading_days_touched": [
+        "2025-03-11",
+        "2025-03-12"
+      ],
+      "trading_day_probes": {
+        "2025-03-11": "2025-03-11",
+        "2025-03-12": "2025-03-12"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    },
+    "2025-03-12": {
+      "file_date_utc": "2025-03-12",
+      "weekday": "Wednesday",
+      "is_sunday_file": false,
+      "is_partial_first_file": false,
+      "is_partial_last_file": true,
+      "trading_days_touched": [
+        "2025-03-12"
+      ],
+      "trading_day_probes": {
+        "2025-03-12": "2025-03-12"
+      },
+      "holiday_trading_days_touched": [],
+      "holiday_flag": false,
+      "dst_transition_on_file_date": false,
+      "dst_labels": []
+    }
+  },
+  "errors": [],
+  "coverage_warnings": [],
+  "note": "Skeleton only. A PASS requires exact clipped UTC daily split bounds. UNVERIFIED coverage is not a pass. The verify runner overwrites its output JSON when run on a real bundle directory. Delivered records were not counted by this metadata-only verifier. Session closes are modeled closes (16:00 CT, and 16:45 CT on Fridays per the plan session rule; the Presidents Day 2025-02-17 close is unverified and modeled only)."
+}
