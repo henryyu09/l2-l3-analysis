@@ -266,6 +266,11 @@ class Book:
         self.bids: SortedDict[int, list[OrderState]] = SortedDict() # bid prices, ascending
         self.asks: SortedDict[int, list[OrderState]] = SortedDict() # ask prices, ascending
         self._events = RollingEventTracker()
+        # The first event with a non-None instrument_id fixes the book
+        # instrument for the whole book lifetime. CLEAR_BOOK removes
+        # orders only. It does not reset this value, so a later event
+        # for a different instrument still raises in apply.
+        self.instrument_id: int | None = None
 
     def apply(self, event: "L3Event") -> None:
         """Process a single MBO event and update book state.
@@ -276,6 +281,19 @@ class Book:
         — its timestamp is updated to the event timestamp, moving it to
         the back of the FIFO queue.
         """
+        event_instrument = getattr(event, "instrument_id", None)
+        if event_instrument is not None:
+            event_instrument = int(event_instrument)
+            if self.instrument_id is None:
+                self.instrument_id = event_instrument
+            elif event_instrument != self.instrument_id:
+                raise ValueError(
+                    "Book instrument mismatch: book holds instrument "
+                    f"{self.instrument_id}, event carries instrument "
+                    f"{event_instrument} (action {event.action}, "
+                    f"order_id {event.order_id}, "
+                    f"ts {event.timestamp_ns})"
+                )
         if event.action == "ADD":
             state = OrderState(
                 order_id=event.order_id,

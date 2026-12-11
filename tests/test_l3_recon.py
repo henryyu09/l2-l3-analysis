@@ -108,6 +108,56 @@ def test_book_add_without_instrument_id_defaults_none():
     assert book.orders_by_id["o1"].quantity == 10
 
 
+def test_book_rejects_second_instrument_before_mutation():
+    """One Book holds one instrument for its whole lifetime.
+
+    The first instrumented event fixes the instrument. A later event
+    with a different instrument raises before any book mutation.
+    """
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1", instrument_id=118))
+    assert book.instrument_id == 118
+    with pytest.raises(ValueError) as excinfo:
+        book.apply(_evt(1001, "ADD", "ASK", 23601, 5, "o2", instrument_id=119))
+    message = str(excinfo.value)
+    assert "118" in message
+    assert "119" in message
+    assert "o2" not in book.orders_by_id
+    assert book.orders_by_id["o1"].quantity == 10
+    assert list(book.orders_by_id) == ["o1"]
+    assert len(book.asks) == 0
+    assert book.instrument_id == 118
+
+
+def test_book_clear_book_does_not_permit_new_instrument():
+    """CLEAR_BOOK empties orders but keeps the book instrument fixed."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1", instrument_id=118))
+    book.apply(_evt(1001, "CLEAR_BOOK", "NONE", 0, 0, "0", instrument_id=118))
+    assert len(book.orders_by_id) == 0
+    with pytest.raises(ValueError, match="119"):
+        book.apply(_evt(1002, "ADD", "BID", 23600, 3, "o2", instrument_id=119))
+    assert len(book.orders_by_id) == 0
+    assert book.instrument_id == 118
+    book.apply(_evt(1003, "ADD", "BID", 23600, 3, "o3", instrument_id=118))
+    assert book.orders_by_id["o3"].quantity == 3
+
+
+def test_book_none_instrument_events_keep_legacy_behavior():
+    """Events with instrument_id None never fix or break the invariant."""
+    book = Book()
+    book.apply(_evt(1000, "ADD", "BID", 23600, 10, "o1"))
+    assert book.instrument_id is None
+    book.apply(_evt(1001, "ADD", "ASK", 23601, 5, "o2", instrument_id=118))
+    assert book.instrument_id == 118
+    book.apply(_evt(1002, "NONE", "NONE", 0, 0, "sys"))
+    book.apply(_evt(1003, "CANCEL", "BID", 23600, 0, "o1", cancel_qty=10))
+    assert "o1" not in book.orders_by_id
+    book.apply(_evt(1004, "ADD", "BID", 23599, 2, "o3", instrument_id=118))
+    assert book.orders_by_id["o3"].quantity == 2
+    assert book.instrument_id == 118
+
+
 # ===========================================================================
 # Book — CANCEL
 # ===========================================================================

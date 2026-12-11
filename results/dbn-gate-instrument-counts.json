@@ -1,0 +1,211 @@
+{
+  "gate_file": "data/GLBX-20261210-NTU9LN36YE/glbx-mdp3-20240703.mbo.dbn.zst",
+  "target_symbol": "ESU4",
+  "library": {
+    "databento": "0.80.0",
+    "databento_dbn": "unknown",
+    "polars": "1.41.2",
+    "python": "3.11.5"
+  },
+  "conversion": {
+    "total_records": 5576594,
+    "mbo_records": 5576594,
+    "selected_records": 5069539,
+    "non_mbo_records": 0,
+    "non_mbo_by_type": {},
+    "excluded_by_kind": {
+      "outright": 500960,
+      "spread": 6095
+    },
+    "action_counts_selected": {
+      "R": 1,
+      "A": 1972304,
+      "T": 186497,
+      "F": 469005,
+      "C": 1959706,
+      "M": 481701,
+      "N": 325
+    },
+    "side_counts_selected": {
+      "N": 374,
+      "B": 2503199,
+      "A": 2565966
+    },
+    "snapshot_flagged_selected_records": 13145,
+    "instruments": [
+      {
+        "instrument_id": 118,
+        "symbol": "ESU4",
+        "kind": "outright",
+        "records": 5069539,
+        "selected": true
+      },
+      {
+        "instrument_id": 183748,
+        "symbol": "ESZ4",
+        "kind": "outright",
+        "records": 482199,
+        "selected": false
+      },
+      {
+        "instrument_id": 5002,
+        "symbol": "ESH5",
+        "kind": "outright",
+        "records": 18757,
+        "selected": false
+      },
+      {
+        "instrument_id": 46995,
+        "symbol": "ESU4-ESZ4",
+        "kind": "spread",
+        "records": 4086,
+        "selected": false
+      },
+      {
+        "instrument_id": 18404,
+        "symbol": "ESU4-ESH5",
+        "kind": "spread",
+        "records": 851,
+        "selected": false
+      },
+      {
+        "instrument_id": 42035970,
+        "symbol": "ESU4-ESM5",
+        "kind": "spread",
+        "records": 600,
+        "selected": false
+      },
+      {
+        "instrument_id": 8232,
+        "symbol": "ESZ4-ESM5",
+        "kind": "spread",
+        "records": 450,
+        "selected": false
+      },
+      {
+        "instrument_id": 13388,
+        "symbol": "ESZ4-ESH5",
+        "kind": "spread",
+        "records": 46,
+        "selected": false
+      },
+      {
+        "instrument_id": 42010823,
+        "symbol": "ESZ4-ESU5",
+        "kind": "spread",
+        "records": 28,
+        "selected": false
+      },
+      {
+        "instrument_id": 6188,
+        "symbol": "ESM5-ESU5",
+        "kind": "spread",
+        "records": 12,
+        "selected": false
+      },
+      {
+        "instrument_id": 42035063,
+        "symbol": "ESH5-ESU5",
+        "kind": "spread",
+        "records": 12,
+        "selected": false
+      },
+      {
+        "instrument_id": 42017776,
+        "symbol": "ESU4-ESU5",
+        "kind": "spread",
+        "records": 7,
+        "selected": false
+      },
+      {
+        "instrument_id": 4916,
+        "symbol": "ESM5",
+        "kind": "outright",
+        "records": 4,
+        "selected": false
+      },
+      {
+        "instrument_id": 18812,
+        "symbol": "ESH5-ESM5",
+        "kind": "spread",
+        "records": 3,
+        "selected": false
+      }
+    ],
+    "definitions": {},
+    "file": "data/GLBX-20261210-NTU9LN36YE/glbx-mdp3-20240703.mbo.dbn.zst",
+    "file_name": "glbx-mdp3-20240703.mbo.dbn.zst",
+    "dataset": "GLBX.MDP3",
+    "schema": "mbo",
+    "stype_in": "parent",
+    "stype_out": "instrument_id",
+    "dbn_version": 3,
+    "metadata_start_ns": 1719964800000000000,
+    "metadata_end_ns": 1720051200000000000,
+    "file_date": "2024-07-03",
+    "target_symbol": "ESU4",
+    "target_expiry_year": 2024,
+    "target_expiry_month": 9,
+    "selected_instrument_ids": [
+      118
+    ],
+    "mapped_instruments": 41,
+    "mapped_outright": 21,
+    "mapped_spreads": 20,
+    "databento_version": "0.80.0",
+    "output_path": "results/dbn-gate-20240703/esu4-20240703.mbo.dbn.parquet",
+    "output_rows": 5069539,
+    "chunk_rows": 250000,
+    "timings_seconds": {
+      "decode_and_convert": 18.92845320701599,
+      "write_output": 0.3315608501434326,
+      "total": 19.263111114501953
+    }
+  },
+  "validation": {
+    "events_replayed": 5069539,
+    "instrument_id": 118,
+    "none_instrument_events": 0,
+    "boundaries_checked": 4096067,
+    "mismatches": 0,
+    "qty_abs_diff_total": 0,
+    "crossed_boundaries": 828,
+    "examples": [],
+    "action_counts": {
+      "CLEAR_BOOK": 1,
+      "ADD": 1972304,
+      "TRADE": 186497,
+      "FILL": 469005,
+      "CANCEL": 1959706,
+      "MODIFY": 481701,
+      "NONE": 325
+    },
+    "side_counts": {
+      "NONE": 374,
+      "BID": 2503199,
+      "ASK": 2565966
+    },
+    "final_orders": 12598,
+    "final_touch": {
+      "BID": [
+        22362,
+        17,
+        6
+      ],
+      "ASK": [
+        22363,
+        17,
+        8
+      ]
+    }
+  },
+  "validation_scope": "full_day",
+  "max_events": null,
+  "timings_seconds": {
+    "convert_total": 19.26320219039917,
+    "validation_replay": 461.841796875,
+    "total": 481.1050229072571
+  },
+  "peak_rss_mb": 3061.046875,
+  "peak_rss_mb_after_convert": 674.21875
+}
