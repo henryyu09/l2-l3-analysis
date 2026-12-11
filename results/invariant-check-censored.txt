@@ -1,0 +1,184 @@
+PASS day_1 td=20260601 unique_timestamp_side rows=855586 uniq=855586
+PASS day_1 td=20260601 rows_eq_accounting_output_minus_dropped file=855586 acc_output=855586 dropped=0
+PASS day_1 td=20260601 spawned_BID_adapted spawned=427816 file_rows=427793+dropped=0+auction=23+reseeded=0
+PASS day_1 td=20260601 expired_plus_flushed_minus_all_dropped_BID expired=427793 flushed=0 dropped_total_side=0 dropped_flushed_subset=0 file_rows=427793
+PASS day_1 td=20260601 spawned_ASK_adapted spawned=427816 file_rows=427793+dropped=0+auction=23+reseeded=0
+PASS day_1 td=20260601 expired_plus_flushed_minus_all_dropped_ASK expired=427793 flushed=0 dropped_total_side=0 dropped_flushed_subset=0 file_rows=427793
+PASS day_1 td=20260601 fills_bid_100000000ns_adapted file=13717 acc_minus_dropped=13717
+PASS day_1 td=20260601 fills_bid_1000000000ns_adapted file=86686 acc_minus_dropped=86686
+PASS day_1 td=20260601 fills_bid_5000000000ns_adapted file=200350 acc_minus_dropped=200350
+PASS day_1 td=20260601 fills_ask_100000000ns_adapted file=13949 acc_minus_dropped=13949
+PASS day_1 td=20260601 fills_ask_1000000000ns_adapted file=85629 acc_minus_dropped=85629
+PASS day_1 td=20260601 fills_ask_5000000000ns_adapted file=200852 acc_minus_dropped=200852
+PASS day_1 td=20260601 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_1 td=20260601 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_1 td=20260601 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_1 td=20260601 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_1 td=20260601 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_2 td=20260602 unique_timestamp_side rows=905128 uniq=905128
+PASS day_2 td=20260602 rows_eq_accounting_output_minus_dropped file=905128 acc_output=905268 dropped=140
+PASS day_2 td=20260602 spawned_BID_adapted spawned=452654 file_rows=452564+dropped=70+auction=20+reseeded=0
+PASS day_2 td=20260602 expired_plus_flushed_minus_all_dropped_BID expired=452608 flushed=26 dropped_total_side=70 dropped_flushed_subset=26 file_rows=452564
+PASS day_2 td=20260602 spawned_ASK_adapted spawned=452654 file_rows=452564+dropped=70+auction=20+reseeded=0
+PASS day_2 td=20260602 expired_plus_flushed_minus_all_dropped_ASK expired=452608 flushed=26 dropped_total_side=70 dropped_flushed_subset=26 file_rows=452564
+PASS day_2 td=20260602 fills_bid_100000000ns_adapted file=10577 acc_minus_dropped=10577
+PASS day_2 td=20260602 fills_bid_1000000000ns_adapted file=74289 acc_minus_dropped=74289
+PASS day_2 td=20260602 fills_bid_5000000000ns_adapted file=201916 acc_minus_dropped=201916
+PASS day_2 td=20260602 fills_ask_100000000ns_adapted file=10510 acc_minus_dropped=10510
+PASS day_2 td=20260602 fills_ask_1000000000ns_adapted file=74152 acc_minus_dropped=74152
+PASS day_2 td=20260602 fills_ask_5000000000ns_adapted file=202834 acc_minus_dropped=202834
+PASS day_2 td=20260602 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_2 td=20260602 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_2 td=20260602 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_2 td=20260602 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_2 td=20260602 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_3 td=20260603 unique_timestamp_side rows=893674 uniq=893674
+PASS day_3 td=20260603 rows_eq_accounting_output_minus_dropped file=893674 acc_output=893818 dropped=144
+PASS day_3 td=20260603 spawned_BID_adapted spawned=446933 file_rows=446837+dropped=72+auction=24+reseeded=0
+PASS day_3 td=20260603 expired_plus_flushed_minus_all_dropped_BID expired=446883 flushed=26 dropped_total_side=72 dropped_flushed_subset=26 file_rows=446837
+PASS day_3 td=20260603 spawned_ASK_adapted spawned=446933 file_rows=446837+dropped=72+auction=24+reseeded=0
+PASS day_3 td=20260603 expired_plus_flushed_minus_all_dropped_ASK expired=446883 flushed=26 dropped_total_side=72 dropped_flushed_subset=26 file_rows=446837
+PASS day_3 td=20260603 fills_bid_100000000ns_adapted file=14754 acc_minus_dropped=14754
+PASS day_3 td=20260603 fills_bid_1000000000ns_adapted file=96974 acc_minus_dropped=96974
+PASS day_3 td=20260603 fills_bid_5000000000ns_adapted file=222634 acc_minus_dropped=222634
+PASS day_3 td=20260603 fills_ask_100000000ns_adapted file=13797 acc_minus_dropped=13797
+PASS day_3 td=20260603 fills_ask_1000000000ns_adapted file=92310 acc_minus_dropped=92310
+PASS day_3 td=20260603 fills_ask_5000000000ns_adapted file=216698 acc_minus_dropped=216698
+PASS day_3 td=20260603 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_3 td=20260603 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_3 td=20260603 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_3 td=20260603 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_3 td=20260603 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_4 td=20260604 unique_timestamp_side rows=1014302 uniq=1014302
+PASS day_4 td=20260604 rows_eq_accounting_output_minus_dropped file=1014302 acc_output=1014458 dropped=156
+PASS day_4 td=20260604 spawned_BID_adapted spawned=507243 file_rows=507151+dropped=78+auction=14+reseeded=0
+PASS day_4 td=20260604 expired_plus_flushed_minus_all_dropped_BID expired=507200 flushed=29 dropped_total_side=78 dropped_flushed_subset=29 file_rows=507151
+PASS day_4 td=20260604 spawned_ASK_adapted spawned=507243 file_rows=507151+dropped=78+auction=14+reseeded=0
+PASS day_4 td=20260604 expired_plus_flushed_minus_all_dropped_ASK expired=507200 flushed=29 dropped_total_side=78 dropped_flushed_subset=29 file_rows=507151
+PASS day_4 td=20260604 fills_bid_100000000ns_adapted file=14190 acc_minus_dropped=14190
+PASS day_4 td=20260604 fills_bid_1000000000ns_adapted file=100654 acc_minus_dropped=100654
+PASS day_4 td=20260604 fills_bid_5000000000ns_adapted file=255380 acc_minus_dropped=255380
+PASS day_4 td=20260604 fills_ask_100000000ns_adapted file=14070 acc_minus_dropped=14070
+PASS day_4 td=20260604 fills_ask_1000000000ns_adapted file=100957 acc_minus_dropped=100957
+PASS day_4 td=20260604 fills_ask_5000000000ns_adapted file=257509 acc_minus_dropped=257509
+PASS day_4 td=20260604 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_4 td=20260604 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_4 td=20260604 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_4 td=20260604 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_4 td=20260604 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_5 td=20260605 unique_timestamp_side rows=1074844 uniq=1074844
+PASS day_5 td=20260605 rows_eq_accounting_output_minus_dropped file=1074844 acc_output=1075038 dropped=194
+PASS day_5 td=20260605 spawned_BID_adapted spawned=537519 file_rows=537428+dropped=91+auction=0+reseeded=0
+PASS day_5 td=20260605 expired_plus_flushed_minus_all_dropped_BID expired=537452 flushed=67 dropped_total_side=91 dropped_flushed_subset=43 file_rows=537428
+PASS day_5 td=20260605 spawned_ASK_adapted spawned=537519 file_rows=537416+dropped=103+auction=0+reseeded=0
+PASS day_5 td=20260605 expired_plus_flushed_minus_all_dropped_ASK expired=537452 flushed=67 dropped_total_side=103 dropped_flushed_subset=55 file_rows=537416
+PASS day_5 td=20260605 fills_bid_100000000ns_adapted file=33040 acc_minus_dropped=33040
+PASS day_5 td=20260605 fills_bid_1000000000ns_adapted file=175232 acc_minus_dropped=175232
+PASS day_5 td=20260605 fills_bid_5000000000ns_adapted file=320414 acc_minus_dropped=320414
+PASS day_5 td=20260605 fills_ask_100000000ns_adapted file=30675 acc_minus_dropped=30675
+PASS day_5 td=20260605 fills_ask_1000000000ns_adapted file=168698 acc_minus_dropped=168698
+PASS day_5 td=20260605 fills_ask_5000000000ns_adapted file=313796 acc_minus_dropped=313796
+PASS day_5 td=20260605 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_5 td=20260605 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_5 td=20260605 censored_filled_1000000000ns_adapted file=3 acc_minus_dropped=3
+PASS day_5 td=20260605 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_5 td=20260605 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_6 td=20260608 unique_timestamp_side rows=1133298 uniq=1133298
+PASS day_6 td=20260608 rows_eq_accounting_output_minus_dropped file=1133298 acc_output=1133464 dropped=166
+PASS day_6 td=20260608 spawned_BID_adapted spawned=566749 file_rows=566649+dropped=83+auction=17+reseeded=0
+PASS day_6 td=20260608 expired_plus_flushed_minus_all_dropped_BID expired=566696 flushed=36 dropped_total_side=83 dropped_flushed_subset=36 file_rows=566649
+PASS day_6 td=20260608 spawned_ASK_adapted spawned=566749 file_rows=566649+dropped=83+auction=17+reseeded=0
+PASS day_6 td=20260608 expired_plus_flushed_minus_all_dropped_ASK expired=566696 flushed=36 dropped_total_side=83 dropped_flushed_subset=36 file_rows=566649
+PASS day_6 td=20260608 fills_bid_100000000ns_adapted file=28026 acc_minus_dropped=28026
+PASS day_6 td=20260608 fills_bid_1000000000ns_adapted file=176113 acc_minus_dropped=176113
+PASS day_6 td=20260608 fills_bid_5000000000ns_adapted file=348956 acc_minus_dropped=348956
+PASS day_6 td=20260608 fills_ask_100000000ns_adapted file=27598 acc_minus_dropped=27598
+PASS day_6 td=20260608 fills_ask_1000000000ns_adapted file=178761 acc_minus_dropped=178761
+PASS day_6 td=20260608 fills_ask_5000000000ns_adapted file=352908 acc_minus_dropped=352908
+PASS day_6 td=20260608 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_6 td=20260608 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_6 td=20260608 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_6 td=20260608 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_6 td=20260608 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_7 td=20260609 unique_timestamp_side rows=1081360 uniq=1081360
+PASS day_7 td=20260609 rows_eq_accounting_output_minus_dropped file=1081360 acc_output=1081528 dropped=168
+PASS day_7 td=20260609 spawned_BID_adapted spawned=540780 file_rows=540680+dropped=84+auction=16+reseeded=0
+PASS day_7 td=20260609 expired_plus_flushed_minus_all_dropped_BID expired=540730 flushed=34 dropped_total_side=84 dropped_flushed_subset=34 file_rows=540680
+PASS day_7 td=20260609 spawned_ASK_adapted spawned=540780 file_rows=540680+dropped=84+auction=16+reseeded=0
+PASS day_7 td=20260609 expired_plus_flushed_minus_all_dropped_ASK expired=540730 flushed=34 dropped_total_side=84 dropped_flushed_subset=34 file_rows=540680
+PASS day_7 td=20260609 fills_bid_100000000ns_adapted file=42405 acc_minus_dropped=42405
+PASS day_7 td=20260609 fills_bid_1000000000ns_adapted file=186815 acc_minus_dropped=186815
+PASS day_7 td=20260609 fills_bid_5000000000ns_adapted file=323810 acc_minus_dropped=323810
+PASS day_7 td=20260609 fills_ask_100000000ns_adapted file=40812 acc_minus_dropped=40812
+PASS day_7 td=20260609 fills_ask_1000000000ns_adapted file=184643 acc_minus_dropped=184643
+PASS day_7 td=20260609 fills_ask_5000000000ns_adapted file=324153 acc_minus_dropped=324153
+PASS day_7 td=20260609 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_7 td=20260609 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_7 td=20260609 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_7 td=20260609 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_7 td=20260609 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_8 td=20260610 unique_timestamp_side rows=1158868 uniq=1158868
+PASS day_8 td=20260610 rows_eq_accounting_output_minus_dropped file=1158868 acc_output=1159038 dropped=170
+PASS day_8 td=20260610 spawned_BID_adapted spawned=579592 file_rows=579434+dropped=85+auction=73+reseeded=0
+PASS day_8 td=20260610 expired_plus_flushed_minus_all_dropped_BID expired=579484 flushed=35 dropped_total_side=85 dropped_flushed_subset=35 file_rows=579434
+PASS day_8 td=20260610 spawned_ASK_adapted spawned=579592 file_rows=579434+dropped=85+auction=73+reseeded=0
+PASS day_8 td=20260610 expired_plus_flushed_minus_all_dropped_ASK expired=579484 flushed=35 dropped_total_side=85 dropped_flushed_subset=35 file_rows=579434
+PASS day_8 td=20260610 fills_bid_100000000ns_adapted file=34756 acc_minus_dropped=34756
+PASS day_8 td=20260610 fills_bid_1000000000ns_adapted file=192091 acc_minus_dropped=192091
+PASS day_8 td=20260610 fills_bid_5000000000ns_adapted file=355063 acc_minus_dropped=355063
+PASS day_8 td=20260610 fills_ask_100000000ns_adapted file=34459 acc_minus_dropped=34459
+PASS day_8 td=20260610 fills_ask_1000000000ns_adapted file=190909 acc_minus_dropped=190909
+PASS day_8 td=20260610 fills_ask_5000000000ns_adapted file=352167 acc_minus_dropped=352167
+PASS day_8 td=20260610 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_8 td=20260610 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_8 td=20260610 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_8 td=20260610 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_8 td=20260610 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS day_9 td=20260611 unique_timestamp_side rows=1136952 uniq=1136952
+PASS day_9 td=20260611 rows_eq_accounting_output_minus_dropped file=1136952 acc_output=1137120 dropped=168
+PASS day_9 td=20260611 spawned_BID_adapted spawned=568578 file_rows=568476+dropped=84+auction=18+reseeded=0
+PASS day_9 td=20260611 expired_plus_flushed_minus_all_dropped_BID expired=568526 flushed=34 dropped_total_side=84 dropped_flushed_subset=34 file_rows=568476
+PASS day_9 td=20260611 spawned_ASK_adapted spawned=568578 file_rows=568476+dropped=84+auction=18+reseeded=0
+PASS day_9 td=20260611 expired_plus_flushed_minus_all_dropped_ASK expired=568526 flushed=34 dropped_total_side=84 dropped_flushed_subset=34 file_rows=568476
+PASS day_9 td=20260611 fills_bid_100000000ns_adapted file=35338 acc_minus_dropped=35338
+PASS day_9 td=20260611 fills_bid_1000000000ns_adapted file=188135 acc_minus_dropped=188135
+PASS day_9 td=20260611 fills_bid_5000000000ns_adapted file=351642 acc_minus_dropped=351642
+PASS day_9 td=20260611 fills_ask_100000000ns_adapted file=35170 acc_minus_dropped=35170
+PASS day_9 td=20260611 fills_ask_1000000000ns_adapted file=187367 acc_minus_dropped=187367
+PASS day_9 td=20260611 fills_ask_5000000000ns_adapted file=351637 acc_minus_dropped=351637
+PASS day_9 td=20260611 censored_filled_10000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_9 td=20260611 censored_filled_100000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_9 td=20260611 censored_filled_1000000000ns_adapted file=0 acc_minus_dropped=0
+PASS day_9 td=20260611 unfilled_rows_have_null_toxic_dmid violations=0
+NOT_APPLICABLE day_9 td=20260611 snapshot_chain feature_chain prejoin_censored_sums refer_to_uncensored_export_accounting
+PASS seam 2026-06-02T00:00:00+00:00 td=20260602 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-02T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11171.383424
+PASS seam 2026-06-02T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11171.383424
+PASS seam 2026-06-03T00:00:00+00:00 td=20260603 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-03T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11344.645856
+PASS seam 2026-06-03T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11344.645856
+PASS seam 2026-06-04T00:00:00+00:00 td=20260604 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-04T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11092.23037
+PASS seam 2026-06-04T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11092.23037
+PASS seam 2026-06-05T00:00:00+00:00 td=20260605 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-05T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11264.032146
+PASS seam 2026-06-05T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11264.032146
+PASS seam 2026-06-08T00:00:00+00:00 td=20260608 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-08T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11297.376508
+PASS seam 2026-06-08T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11297.376508
+PASS seam 2026-06-09T00:00:00+00:00 td=20260609 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-09T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11062.736512
+PASS seam 2026-06-09T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11062.736512
+PASS seam 2026-06-10T00:00:00+00:00 td=20260610 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-10T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11036.16597
+PASS seam 2026-06-10T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11036.16597
+PASS seam 2026-06-11T00:00:00+00:00 td=20260611 no_kept_rows_in_window rows_in_window=0
+PASS seam 2026-06-11T00:00:00+00:00 BID kept_interval_across_seam_ge_100ms interval_ms=11104.802286
+PASS seam 2026-06-11T00:00:00+00:00 ASK kept_interval_across_seam_ge_100ms interval_ms=11104.802286
+PASS split_train_eq_days1_6 train=5876832 days1_6=5876832
+PASS split_val_eq_day7 val=1081360 day7=1081360
+PASS split_test8_eq_day8 test_day_8=1158868 day8=1158868
+PASS split_test9_eq_day9 test_day_9=1136952 day9=1136952
+PASS split_total_eq_censored_day_total splits=9254012 days=9254012 uncensored=9255318 dropped=1306
+SUMMARY PASS=173 FAIL=0
+ALL_OK True
