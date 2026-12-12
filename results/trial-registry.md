@@ -152,3 +152,43 @@ The rerun used the same inputs and estimators.
 | Reference only | HistGradientBoostingClassifier product | Separate | Base | 0.42957858 | 0.30110990 | 0.34750867 | 0.36580297 | 0.15393653 | 0.10450030 | 0.117060 |
 | 2, 3 | Joint LR | Mirrored | Base | 0.48148361 | 0.30982593 | 0.36107230 | 0.39283371 | 0.17197045 | 0.10876432 | 0.083225 |
 | 3 | Joint LR | Mirrored | Base + OFI | 0.47961683 | 0.30967407 | 0.36146089 | 0.39218873 | 0.17153523 | 0.10865589 | 0.083582 |
+
+## Ticket 10 - 2026-12-12 UTC
+
+Use the Ticket 8 purged folds, 1 s fill and adverse horizons, holidays included, no Sunday evenings, stride 20 per training day and side, and all validation endpoints.
+Require 50 prior same-day, same-side spawns before the endpoint.
+All four joint classifiers pool BID with mirrored ASK, use 95 stored features plus Ticket 9's 20 OFI inputs and exclude censored fills.
+Use one configuration per family, seed 42 and no validation tuning.
+The [decision](ticket10-sequence-decision.md) records the gates and [scores](ticket10/scores.csv) include regime results.
+
+- GBT: native multiclass HistGradientBoostingClassifier, last training day for early stopping, native NaNs and otherwise default parameters.
+- ESN: ReservoirPy, 32 dense tanh units, zero bias and initial state, spectral radius 0.8, leak 0.5, input scaling 0.1, washout 10 of 50 steps, final state only, multinomial L-BFGS readout with C=1 and up to 500 iterations.
+- GRU: one layer of 32 units with a linear joint head.
+  Fold 1 beat the GBT and the projection was 2,855.93 s, so the TCN ran.
+- TCN: 24 channels, six residual GELU layers, kernel width 2, dilations 1 through 32 by powers of two, left zero padding to 64 steps, linear joint head.
+  Its screen projected 2,159.12 s including elapsed time.
+
+The sequence fits use 50 spawns including the endpoint and train-only standardization with mean imputation.
+Both neural networks use CPU, batches of up to 1,024, cross entropy and AdamW at 0.002, with a six-epoch maximum and patience two on the final training day's joint Brier.
+The [epoch log](ticket10/epochs.csv) lists every checkpoint tranche and [timings](ticket10/timings.csv) includes validation inference.
+Each local checkpoint in `results/ticket10/checkpoints/` retains the latest state, optimizer and best weights.
+The GRU fold 1 checkpoint's NumPy scalar metadata was converted to native floats for safe Torch reload, without a refit or weight change.
+
+| Trial | Fold | Iterations or epochs | Selected epoch | Validation Brier | Checkpoint |
+|---|---:|---:|---:|---:|---|
+| GBT bar | 1 | 92 | | 0.42917366 | |
+| GBT bar | 2 | 100 | | 0.30063490 | |
+| GBT bar | 3 | 100 | | 0.34679220 | |
+| ESN | 1 | 30 | | 0.49280709 | |
+| ESN | 2 | 36 | | 0.32051703 | |
+| ESN | 3 | 35 | | 0.36991050 | |
+| GRU screen | 1 | 4 | 2 | 0.42067181 | `gru-1.pt` |
+| TCN screen | 1 | 4 | 2 | 0.41845490 | `tcn-1.pt` |
+| GRU full | 2 | 5 | 3 | 0.29853399 | `gru-2.pt` |
+| GRU full | 3 | 4 | 2 | 0.34433006 | `gru-3.pt` |
+| TCN full | 2 | 6 | 4 | 0.29475888 | `tcn-2.pt` |
+| TCN full | 3 | 4 | 2 | 0.34487862 | `tcn-3.pt` |
+
+The pooled GBT, ESN, GRU and TCN Briers were 0.36527896, 0.40317972, 0.36057772 and 0.35878857.
+Only the TCN cleared the 0.005 pooled gain and 0.002 fold guardrail.
+No quantum trial ran.
