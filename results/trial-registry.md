@@ -134,3 +134,21 @@ Every configuration tried in this ticket is appended here. The file is append on
 The interrupted run recorded rows 1 to 18 for fold 1 BID.
 The full rerun recorded rows 19 to 126 and supplied all final results.
 All 18 repeated Briers matched at six decimals.
+
+## Ticket 9 - 2026-12-12 UTC
+
+All trials use the 1 s fill and 1 s adverse horizons, Ticket 8's three purged folds, training stride 20 per day and side, and full validation without Sunday evening.
+Base means the same 95 features as Ticket 8.
+OFI adds 20 rank-wise spawn-grid size flows at 1 s and 5 s.
+The [score table](ticket9/scores.csv) includes fold and side detail for three-class Brier, fill Brier, toxic-fill Brier and probability-weighted adverse markout.
+The first attempt stopped during fold 1 BID joint LR after a successful product LR fit to correct a summary aggregation error found in a smoke test.
+Neither fit supplied scores.
+The rerun used the same inputs and estimators.
+
+| Comparison | Model | Sides | Features | Fold 1 Brier | Fold 2 | Fold 3 | Pooled | Fill Brier | Toxic-fill Brier | Markout |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | Product LR | Separate | Base | 0.48251563 | 0.31015238 | 0.36159929 | 0.39349812 | 0.17240792 | 0.10884235 | 0.082603 |
+| 1, 2 | Joint LR | Separate | Base | 0.48252975 | 0.31001919 | 0.36129318 | 0.39336689 | 0.17231809 | 0.10883435 | 0.082823 |
+| Reference only | HistGradientBoostingClassifier product | Separate | Base | 0.42957858 | 0.30110990 | 0.34750867 | 0.36580297 | 0.15393653 | 0.10450030 | 0.117060 |
+| 2, 3 | Joint LR | Mirrored | Base | 0.48148361 | 0.30982593 | 0.36107230 | 0.39283371 | 0.17197045 | 0.10876432 | 0.083225 |
+| 3 | Joint LR | Mirrored | Base + OFI | 0.47961683 | 0.30967407 | 0.36146089 | 0.39218873 | 0.17153523 | 0.10865589 | 0.083582 |

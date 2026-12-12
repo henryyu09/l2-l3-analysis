@@ -55,11 +55,14 @@ class LR:
         self.model.fit(X_scaled, y)
         self.feature_names = list(feature_names) if feature_names is not None else []
 
-    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+    def predict_class_proba(self, X: np.ndarray) -> np.ndarray:
         X_arr = np.asarray(X, dtype=np.float64)
         X_imputed = self.imputer.transform(X_arr)
         X_scaled = self.scaler.transform(X_imputed)
-        return self.model.predict_proba(X_scaled)[:, 1]
+        return self.model.predict_proba(X_scaled)
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        return self.predict_class_proba(X)[:, 1]
     
 class RF:
     def __init__(self, n_estimators=100, min_samples=5, random_state=42):
