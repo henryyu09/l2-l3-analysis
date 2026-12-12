@@ -1,0 +1,470 @@
+{
+  "checkpoint": {
+    "file": "tcn-final.pt",
+    "bytes": 47005,
+    "sha256": "8d7453be2a3dca8b96e0fa78f09867c85941ac143a4233b6248b099c4d472611"
+  },
+  "calibration": {
+    "file": "calibration.json",
+    "bytes": 267296,
+    "sha256": "6f53d3c56ebea4979280d7960337ec903723d9dee1fe48898f2531d3fd0f6270"
+  },
+  "architecture": {
+    "model": "qsim.ticket10_seq.tcn_classifier",
+    "channels": 24,
+    "kernel": 2,
+    "dilations": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32
+    ],
+    "residual": "GELU",
+    "left_pad": 14,
+    "head": "linear to three logits, softmax",
+    "sequence_length": 50
+  },
+  "features": [
+    "spread_tq",
+    "bid_size_tq",
+    "ask_size_tq",
+    "microprice_from_mid_tq",
+    "imbalance_10",
+    "volatility_5s",
+    "ask_sz_00",
+    "ask_sz_01",
+    "ask_sz_02",
+    "ask_sz_03",
+    "ask_sz_04",
+    "ask_sz_05",
+    "ask_sz_06",
+    "ask_sz_07",
+    "ask_sz_08",
+    "ask_sz_09",
+    "bid_sz_00",
+    "bid_sz_01",
+    "bid_sz_02",
+    "bid_sz_03",
+    "bid_sz_04",
+    "bid_sz_05",
+    "bid_sz_06",
+    "bid_sz_07",
+    "bid_sz_08",
+    "bid_sz_09",
+    "ask_ct_00",
+    "ask_ct_01",
+    "ask_ct_02",
+    "ask_ct_03",
+    "ask_ct_04",
+    "ask_ct_05",
+    "ask_ct_06",
+    "ask_ct_07",
+    "ask_ct_08",
+    "ask_ct_09",
+    "bid_ct_00",
+    "bid_ct_01",
+    "bid_ct_02",
+    "bid_ct_03",
+    "bid_ct_04",
+    "bid_ct_05",
+    "bid_ct_06",
+    "bid_ct_07",
+    "bid_ct_08",
+    "bid_ct_09",
+    "ask_px_offset_01_tq",
+    "ask_px_offset_02_tq",
+    "ask_px_offset_03_tq",
+    "ask_px_offset_04_tq",
+    "ask_px_offset_05_tq",
+    "ask_px_offset_06_tq",
+    "ask_px_offset_07_tq",
+    "ask_px_offset_08_tq",
+    "ask_px_offset_09_tq",
+    "bid_px_offset_01_tq",
+    "bid_px_offset_02_tq",
+    "bid_px_offset_03_tq",
+    "bid_px_offset_04_tq",
+    "bid_px_offset_05_tq",
+    "bid_px_offset_06_tq",
+    "bid_px_offset_07_tq",
+    "bid_px_offset_08_tq",
+    "bid_px_offset_09_tq",
+    "ask_px_missing_00",
+    "ask_px_missing_01",
+    "ask_px_missing_02",
+    "ask_px_missing_03",
+    "ask_px_missing_04",
+    "ask_px_missing_05",
+    "ask_px_missing_06",
+    "ask_px_missing_07",
+    "ask_px_missing_08",
+    "ask_px_missing_09",
+    "bid_px_missing_00",
+    "bid_px_missing_01",
+    "bid_px_missing_02",
+    "bid_px_missing_03",
+    "bid_px_missing_04",
+    "bid_px_missing_05",
+    "bid_px_missing_06",
+    "bid_px_missing_07",
+    "bid_px_missing_08",
+    "bid_px_missing_09",
+    "midprice_delta_1000000000ns",
+    "midprice_delta_100000000ns",
+    "midprice_delta_5000000000ns",
+    "touch_dec_ask_s",
+    "touch_dec_bid_s",
+    "touch_inc_ask_s",
+    "touch_inc_bid_s",
+    "touch_churn_ask",
+    "touch_churn_bid",
+    "since_touch_change_ask_ns",
+    "since_touch_change_bid_ns",
+    "ofi_00_1s",
+    "ofi_00_5s",
+    "ofi_01_1s",
+    "ofi_01_5s",
+    "ofi_02_1s",
+    "ofi_02_5s",
+    "ofi_03_1s",
+    "ofi_03_5s",
+    "ofi_04_1s",
+    "ofi_04_5s",
+    "ofi_05_1s",
+    "ofi_05_5s",
+    "ofi_06_1s",
+    "ofi_06_5s",
+    "ofi_07_1s",
+    "ofi_07_5s",
+    "ofi_08_1s",
+    "ofi_08_5s",
+    "ofi_09_1s",
+    "ofi_09_5s"
+  ],
+  "normalization": "float32 (x - checkpoint.mean) / checkpoint.scale, NaN to zero",
+  "mirror": "qsim/ticket9_eval.py:mirror on ASK, pooled without side indicator",
+  "ofi": "qsim/ticket9_eval.py:spawn_ofi per day and side before stride and mirror",
+  "history": "Require 50 prior same-day same-side spawns. Window includes endpoint.",
+  "outcomes": {
+    "classes": [
+      "no_fill",
+      "benign_fill",
+      "toxic_fill"
+    ],
+    "fill_seconds": 1,
+    "adverse_seconds": 1,
+    "toxic": "adverse mid move >= 1 tick-quarter",
+    "unknown_toxicity": "exclude filled endpoint"
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 1024,
+    "optimizer": "AdamW",
+    "lr": 0.002,
+    "loss": "cross_entropy",
+    "stride": 20,
+    "days": 63,
+    "rows_after_sunday_filter": 41261147,
+    "short": 378,
+    "censored": 0,
+    "endpoints": 2062740,
+    "fold_best_epochs": [
+      2,
+      4,
+      2
+    ],
+    "epoch_rule": "median TCN training-tail Brier minimizer, no early stopping",
+    "epochs": 2,
+    "wall_seconds": 207.41998091712594
+  },
+  "dataset": {
+    "path": "results/esu24_session",
+    "rows": 42692887,
+    "first_day": 20240617,
+    "last_day": 20240911,
+    "holidays": true,
+    "sunday_evenings": false
+  },
+  "regime": {
+    "thresholds": [
+      175.64175817058512,
+      215.59214383210315
+    ],
+    "window_prior_days": 5,
+    "finite_days": 58,
+    "quantiles": [
+      0.3333333333333333,
+      0.6666666666666666
+    ],
+    "units": "ticks from stored midprice_tq (points x 4)",
+    "rule": "qsim.esu24_eval.assign_regime, upper boundaries inclusive"
+  },
+  "low_fallback": "No low OOF days. Use pooled maps for all low days.",
+  "calibration_protocol": "Alternate OOF days A/B. Fit A, choose binary Brier on B, normalize by row sum. Refit all OOF.",
+  "held_half": {
+    "counts": {
+      "1-high": [
+        5432288,
+        1376969,
+        1313746
+      ],
+      "2-high": [
+        1575723,
+        202691,
+        195326
+      ],
+      "2-mid": [
+        3277016,
+        443812,
+        422971
+      ],
+      "3-mid": [
+        3477099,
+        585329,
+        581301
+      ],
+      "3-high": [
+        1516415,
+        260423,
+        262824
+      ]
+    },
+    "mid": {
+      "fit_rows": 4281877,
+      "held_rows": 4505651,
+      "classes": {
+        "no_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.13338889754123334,
+            "isotonic": 0.13306822322767176
+          },
+          "observed": 0.7760700950872582,
+          "pre": {
+            "brier": 0.13306654375926832,
+            "slope": 0.8887117666601381,
+            "intercept": 0.07596060897399,
+            "ece": 0.012563699081200178,
+            "mean": 0.7778304451192206
+          },
+          "post": {
+            "brier": 0.1330663360313179,
+            "slope": 1.080650495711284,
+            "intercept": 0.01896360698490361,
+            "ece": 0.011867593799622484,
+            "mean": 0.7645322340989121
+          }
+        },
+        "benign_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.09029867270764844,
+            "isotonic": 0.09020198104020419
+          },
+          "observed": 0.11361798772252889,
+          "pre": {
+            "brier": 0.09018636593147432,
+            "slope": 0.8859495431988438,
+            "intercept": -0.14741553799103813,
+            "ece": 0.004488723539697299,
+            "mean": 0.11024208172679588
+          },
+          "post": {
+            "brier": 0.09019953083875278,
+            "slope": 1.100559139802101,
+            "intercept": 0.10472879829281594,
+            "ece": 0.005844021686042458,
+            "mean": 0.11892165464549605
+          }
+        },
+        "toxic_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.08840059460499168,
+            "isotonic": 0.08828129302543376
+          },
+          "observed": 0.11031191719021291,
+          "pre": {
+            "brier": 0.08832589956650104,
+            "slope": 0.8781103925306386,
+            "intercept": -0.21321430381103035,
+            "ece": 0.008181007513198876,
+            "mean": 0.11192747317320408
+          },
+          "post": {
+            "brier": 0.08828056496262797,
+            "slope": 1.0779466814332188,
+            "intercept": 0.057813403723349505,
+            "ece": 0.006234194065378848,
+            "mean": 0.11654611125559175
+          }
+        }
+      },
+      "pre": 0.3115788092572437,
+      "post": 0.31154643183269864
+    },
+    "high": {
+      "fit_rows": 6108332,
+      "held_rows": 6028073,
+      "classes": {
+        "no_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.15729722249158684,
+            "isotonic": 0.15728913351331542
+          },
+          "observed": 0.7064690490642698,
+          "pre": {
+            "brier": 0.15848678731357896,
+            "slope": 0.8355651942667053,
+            "intercept": -0.09765076201140432,
+            "ece": 0.03242203270839837,
+            "mean": 0.7385648627600605
+          },
+          "post": {
+            "brier": 0.15727906244130263,
+            "slope": 0.9492457059653201,
+            "intercept": 0.028064330844384817,
+            "ece": 0.0057907364333747244,
+            "mean": 0.7067415514215549
+          }
+        },
+        "benign_fill": {
+          "method": "platt",
+          "candidates": {
+            "platt": 0.11435478237455875,
+            "isotonic": 0.11436070581431859
+          },
+          "observed": 0.14941242416938216,
+          "pre": {
+            "brier": 0.11465036119426787,
+            "slope": 0.7986861627691996,
+            "intercept": -0.15912968768541724,
+            "ece": 0.015804596732345983,
+            "mean": 0.13391387079412279
+          },
+          "post": {
+            "brier": 0.11435705211393431,
+            "slope": 0.934694250828044,
+            "intercept": -0.09402168007644446,
+            "ece": 0.0042691519110392715,
+            "mean": 0.14965713538717934
+          }
+        },
+        "toxic_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.11102806408539478,
+            "isotonic": 0.11101452311250481
+          },
+          "observed": 0.14411852676634807,
+          "pre": {
+            "brier": 0.11135234192608283,
+            "slope": 0.8100111309115764,
+            "intercept": -0.13484765987310712,
+            "ece": 0.01708749955438175,
+            "mean": 0.12752126645980394
+          },
+          "post": {
+            "brier": 0.11101672162298522,
+            "slope": 0.9617351620416026,
+            "intercept": -0.05093550305176768,
+            "ece": 0.002109424041200786,
+            "mean": 0.14360131319126573
+          }
+        }
+      },
+      "pre": 0.38448949043392966,
+      "post": 0.38265283617822216
+    },
+    "pooled": {
+      "fit_rows": 10390209,
+      "held_rows": 10533724,
+      "classes": {
+        "no_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.14727401434805915,
+            "isotonic": 0.1471581095567753
+          },
+          "observed": 0.7362399090767899,
+          "pre": {
+            "brier": 0.14761363876794373,
+            "slope": 0.8589681413352044,
+            "intercept": -0.02925138876228508,
+            "ece": 0.019398071844477883,
+            "mean": 0.7553601585568873
+          },
+          "post": {
+            "brier": 0.14715185093491098,
+            "slope": 1.0022282559821274,
+            "intercept": 0.03351554148408243,
+            "ece": 0.005193163127903029,
+            "mean": 0.7310478633800299
+          }
+        },
+        "benign_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.1040764355256758,
+            "isotonic": 0.10405112006445526
+          },
+          "observed": 0.13410186179170824,
+          "pre": {
+            "brier": 0.10418623428912008,
+            "slope": 0.8360399805178945,
+            "intercept": -0.1508909088078094,
+            "ece": 0.01058839972036324,
+            "mean": 0.12378859885012748
+          },
+          "post": {
+            "brier": 0.10405309785733796,
+            "slope": 1.002614179707375,
+            "intercept": -0.02085970670450623,
+            "ece": 0.0025926979720148307,
+            "mean": 0.13669455976372305
+          }
+        },
+        "toxic_fill": {
+          "method": "isotonic",
+          "candidates": {
+            "platt": 0.10143135286910869,
+            "isotonic": 0.10138586528143269
+          },
+          "observed": 0.12965822913150182,
+          "pre": {
+            "brier": 0.10150310788084944,
+            "slope": 0.8391613429936546,
+            "intercept": -0.161998972210657,
+            "ece": 0.00923790234811499,
+            "mean": 0.12085124260921111
+          },
+          "post": {
+            "brier": 0.10138651989675596,
+            "slope": 1.010459067028198,
+            "intercept": -0.009598187003459976,
+            "ece": 0.002599347724745205,
+            "mean": 0.13225757685624703
+          }
+        }
+      },
+      "pre": 0.35330298093791324,
+      "post": 0.3525914686890049
+    },
+    "regime_weighted": {
+      "pre": 0.35330298093791324,
+      "post": 0.35223808049962146
+    }
+  },
+  "dependencies": {
+    "python": "3.11.5",
+    "torch": "2.15.0",
+    "numpy": "2.4.6",
+    "polars": "1.41.2",
+    "scipy": "1.17.1",
+    "scikit-learn": "1.9.0",
+    "pyarrow": "24.0.0"
+  }
+}

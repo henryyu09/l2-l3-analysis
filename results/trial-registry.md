@@ -192,3 +192,19 @@ The GRU fold 1 checkpoint's NumPy scalar metadata was converted to native floats
 The pooled GBT, ESN, GRU and TCN Briers were 0.36527896, 0.40317972, 0.36057772 and 0.35878857.
 Only the TCN cleared the 0.005 pooled gain and 0.002 fold guardrail.
 No quantum trial ran.
+
+## Ticket 11 - 2026-12-12 UTC
+
+- Calibration: use only Ticket 10 TCN validation predictions, alternating ordered trading days globally (first day in A).
+  Fit Platt on clipped log odds and isotonic on probabilities on A per class for mid, high and pooled.
+  Choose by lowest binary Brier on B before normalization, with Platt first on ties.
+  Normalize the selected predictions by row sum for held-day reporting, then refit on all applicable OOF days.
+  Use the pooled map for low volatility because no validation days were low.
+- Final TCN: use all 63 ESU24 days with Ticket 10's mirrored features, filters, windows, stride 20, optimizer, batches and seed 42.
+  Fix the duration before training at the median of the [best training-tail epochs](ticket10/epochs.csv): 2, 4 and 2 give two epochs without early stopping.
+  See the [freeze report](ticket11-freeze-report.md) and [manifest](frozen/manifest.json).
+- Ticket 11 added `scipy` and `torch>=2.15.0` to `pyproject.toml` because `qsim/frozen_model.py` imports `scipy.special` directly and the TCN uses PyTorch.
+- Selected methods in class order (no-fill, benign-fill, toxic-fill):
+  - Mid: isotonic/isotonic/isotonic.
+  - Pooled (low fallback): isotonic/isotonic/isotonic.
+  - High: isotonic/Platt/isotonic.

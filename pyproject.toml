@@ -2,14 +2,16 @@
 name = "qsim"
 version = "0.1.0"
 description = "L2 market simulator for CME ES futures — queue position and time-based fill probability."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "polars",
     "scikit-learn",
+    "scipy",
     "databento",
     "pyarrow",
     "sortedcontainers",
+    "torch>=2.15.0",
 ]
 
 [project.optional-dependencies]
