@@ -1,0 +1,92 @@
+source files: 76
+segments: 13
+  seg00 sunday=2024-06-16 dates=['20240616', '20240617', '20240618', '20240619', '20240620', '20240621'] trading_days=5 start_idx=1
+  seg01 sunday=2024-06-23 dates=['20240623', '20240624', '20240625', '20240626', '20240627', '20240628'] trading_days=5 start_idx=6
+  seg02 sunday=2024-06-30 dates=['20240630', '20240701', '20240702', '20240703', '20240704', '20240705'] trading_days=5 start_idx=11
+  seg03 sunday=2024-07-07 dates=['20240707', '20240708', '20240709', '20240710', '20240711', '20240712'] trading_days=5 start_idx=16
+  seg04 sunday=2024-07-14 dates=['20240714', '20240715', '20240716', '20240717', '20240718', '20240719'] trading_days=5 start_idx=21
+  seg05 sunday=2024-07-21 dates=['20240721', '20240722', '20240723', '20240724', '20240725', '20240726'] trading_days=5 start_idx=26
+  seg06 sunday=2024-07-28 dates=['20240728', '20240729', '20240730', '20240731', '20240801', '20240802'] trading_days=5 start_idx=31
+  seg07 sunday=2024-08-04 dates=['20240804', '20240805', '20240806', '20240807', '20240808', '20240809'] trading_days=5 start_idx=36
+  seg08 sunday=2024-08-11 dates=['20240811', '20240812', '20240813', '20240814', '20240815', '20240816'] trading_days=5 start_idx=41
+  seg09 sunday=2024-08-18 dates=['20240818', '20240819', '20240820', '20240821', '20240822', '20240823'] trading_days=5 start_idx=46
+  seg10 sunday=2024-08-25 dates=['20240825', '20240826', '20240827', '20240828', '20240829', '20240830'] trading_days=5 start_idx=51
+  seg11 sunday=2024-09-01 dates=['20240901', '20240902', '20240903', '20240904', '20240905', '20240906'] trading_days=5 start_idx=56
+  seg12 sunday=2024-09-08 dates=['20240908', '20240909', '20240910', '20240911'] trading_days=3 start_idx=61
+  Saved 605987 rows to results/esu24_session_raw/seg00_2024-06-16/day_1.parquet (trading_day=20240617, events=9017629)
+  Saved 666548 rows to results/esu24_session_raw/seg01_2024-06-23/day_6.parquet (trading_day=20240624, events=9769977)
+  Saved 670032 rows to results/esu24_session_raw/seg02_2024-06-30/day_11.parquet (trading_day=20240701, events=10252547)
+  Saved 611230 rows to results/esu24_session_raw/seg00_2024-06-16/day_2.parquet (trading_day=20240618, events=8293902)
+  Saved 643026 rows to results/esu24_session_raw/seg01_2024-06-23/day_7.parquet (trading_day=20240625, events=8243384)
+  Saved 233390 rows to results/esu24_session_raw/seg00_2024-06-16/day_3.parquet (trading_day=20240619, events=1011783)
+  Saved 664200 rows to results/esu24_session_raw/seg02_2024-06-30/day_12.parquet (trading_day=20240702, events=8917746)
+  Saved 452412 rows to results/esu24_session_raw/seg02_2024-06-30/day_13.parquet (trading_day=20240703, events=5070726)
+  Saved 195136 rows to results/esu24_session_raw/seg02_2024-06-30/day_14.parquet (trading_day=20240704, events=828658)
+  Saved 670622 rows to results/esu24_session_raw/seg01_2024-06-23/day_8.parquet (trading_day=20240626, events=8736385)
+  Saved 635210 rows to results/esu24_session_raw/seg00_2024-06-16/day_4.parquet (trading_day=20240620, events=11053358)
+  Saved 589870 rows to results/esu24_session_raw/seg02_2024-06-30/day_15.parquet (trading_day=20240705, events=7467124)
+export 1/13 {'seg_idx': 2, 'skipped': False, 'days': 5, 'wall_seconds': 1267.032872915268, 'trading_days': [20240701, 20240702, 20240703, 20240704, 20240705]}
+  Saved 646484 rows to results/esu24_session_raw/seg01_2024-06-23/day_9.parquet (trading_day=20240627, events=8639502)
+  Saved 586926 rows to results/esu24_session_raw/seg03_2024-07-07/day_16.parquet (trading_day=20240708, events=6241280)
+  Saved 659972 rows to results/esu24_session_raw/seg00_2024-06-16/day_5.parquet (trading_day=20240621, events=9663001)
+export 2/13 {'seg_idx': 0, 'skipped': False, 'days': 5, 'wall_seconds': 1509.3351900577545, 'trading_days': [20240617, 20240618, 20240619, 20240620, 20240621]}
+  Saved 592450 rows to results/esu24_session_raw/seg03_2024-07-07/day_17.parquet (trading_day=20240709, events=7307281)
+  Saved 645118 rows to results/esu24_session_raw/seg01_2024-06-23/day_10.parquet (trading_day=20240628, events=11049147)
+export 3/13 {'seg_idx': 1, 'skipped': False, 'days': 5, 'wall_seconds': 1850.3267877101898, 'trading_days': [20240624, 20240625, 20240626, 20240627, 20240628]}
+  Saved 641280 rows to results/esu24_session_raw/seg04_2024-07-14/day_21.parquet (trading_day=20240715, events=12379647)
+  Saved 557694 rows to results/esu24_session_raw/seg03_2024-07-07/day_18.parquet (trading_day=20240710, events=6406745)
+  Saved 736588 rows to results/esu24_session_raw/seg05_2024-07-21/day_26.parquet (trading_day=20240722, events=13129334)
+  Saved 648080 rows to results/esu24_session_raw/seg04_2024-07-14/day_22.parquet (trading_day=20240716, events=11269518)
+  Saved 634776 rows to results/esu24_session_raw/seg03_2024-07-07/day_19.parquet (trading_day=20240711, events=13959153)
+  Saved 703756 rows to results/esu24_session_raw/seg05_2024-07-21/day_27.parquet (trading_day=20240723, events=11688392)
+  Saved 749128 rows to results/esu24_session_raw/seg04_2024-07-14/day_23.parquet (trading_day=20240717, events=15164189)
+  Saved 664676 rows to results/esu24_session_raw/seg03_2024-07-07/day_20.parquet (trading_day=20240712, events=11039497)
+export 4/13 {'seg_idx': 3, 'skipped': False, 'days': 5, 'wall_seconds': 1720.978332042694, 'trading_days': [20240708, 20240709, 20240710, 20240711, 20240712]}
+  Saved 776248 rows to results/esu24_session_raw/seg05_2024-07-21/day_28.parquet (trading_day=20240724, events=14788465)
+  Saved 720672 rows to results/esu24_session_raw/seg06_2024-07-28/day_31.parquet (trading_day=20240729, events=14684807)
+  Saved 767476 rows to results/esu24_session_raw/seg04_2024-07-14/day_24.parquet (trading_day=20240718, events=19147116)
+  Saved 735966 rows to results/esu24_session_raw/seg06_2024-07-28/day_32.parquet (trading_day=20240730, events=18057898)
+  Saved 862814 rows to results/esu24_session_raw/seg05_2024-07-21/day_29.parquet (trading_day=20240725, events=23908500)
+  Saved 842652 rows to results/esu24_session_raw/seg06_2024-07-28/day_33.parquet (trading_day=20240731, events=18040306)
+  Saved 725634 rows to results/esu24_session_raw/seg04_2024-07-14/day_25.parquet (trading_day=20240719, events=15556855)
+export 5/13 {'seg_idx': 4, 'skipped': False, 'days': 5, 'wall_seconds': 5612.1355991363525, 'trading_days': [20240715, 20240716, 20240717, 20240718, 20240719]}
+  Saved 753444 rows to results/esu24_session_raw/seg05_2024-07-21/day_30.parquet (trading_day=20240726, events=16754863)
+  Saved 860176 rows to results/esu24_session_raw/seg06_2024-07-28/day_34.parquet (trading_day=20240801, events=23841679)
+  Saved 1056352 rows to results/esu24_session_raw/seg07_2024-08-04/day_36.parquet (trading_day=20240805, events=28737663)
+  Saved 911824 rows to results/esu24_session_raw/seg07_2024-08-04/day_37.parquet (trading_day=20240806, events=21025198)
+export 6/13 {'seg_idx': 5, 'skipped': False, 'days': 5, 'wall_seconds': 7845.729701757431, 'trading_days': [20240722, 20240723, 20240724, 20240725, 20240726]}
+  Saved 628304 rows to results/esu24_session_raw/seg08_2024-08-11/day_41.parquet (trading_day=20240812, events=10240751)
+  Saved 657436 rows to results/esu24_session_raw/seg08_2024-08-11/day_42.parquet (trading_day=20240813, events=8720257)
+  Saved 666366 rows to results/esu24_session_raw/seg08_2024-08-11/day_43.parquet (trading_day=20240814, events=10402271)
+  Saved 869820 rows to results/esu24_session_raw/seg07_2024-08-04/day_38.parquet (trading_day=20240807, events=19342453)
+  Saved 648894 rows to results/esu24_session_raw/seg08_2024-08-11/day_44.parquet (trading_day=20240815, events=8966922)
+  Saved 658820 rows to results/esu24_session_raw/seg08_2024-08-11/day_45.parquet (trading_day=20240816, events=8708803)
+export 7/13 {'seg_idx': 8, 'skipped': False, 'days': 5, 'wall_seconds': 2801.334354877472, 'trading_days': [20240812, 20240813, 20240814, 20240815, 20240816]}
+  Saved 614516 rows to results/esu24_session_raw/seg09_2024-08-18/day_46.parquet (trading_day=20240819, events=7278914)
+  Saved 602058 rows to results/esu24_session_raw/seg09_2024-08-18/day_47.parquet (trading_day=20240820, events=7980209)
+  Saved 614348 rows to results/esu24_session_raw/seg09_2024-08-18/day_48.parquet (trading_day=20240821, events=9096644)
+  Saved 634668 rows to results/esu24_session_raw/seg09_2024-08-18/day_49.parquet (trading_day=20240822, events=11555076)
+  Saved 627082 rows to results/esu24_session_raw/seg09_2024-08-18/day_50.parquet (trading_day=20240823, events=12306706)
+  Saved 906620 rows to results/esu24_session_raw/seg06_2024-07-28/day_35.parquet (trading_day=20240802, events=28215709)
+export 8/13 {'seg_idx': 9, 'skipped': False, 'days': 5, 'wall_seconds': 3352.248570203781, 'trading_days': [20240819, 20240820, 20240821, 20240822, 20240823]}
+  Saved 647648 rows to results/esu24_session_raw/seg10_2024-08-25/day_51.parquet (trading_day=20240826, events=9754236)
+  Saved 848046 rows to results/esu24_session_raw/seg07_2024-08-04/day_39.parquet (trading_day=20240808, events=16055796)
+  Saved 620374 rows to results/esu24_session_raw/seg10_2024-08-25/day_52.parquet (trading_day=20240827, events=9169770)
+  Saved 647854 rows to results/esu24_session_raw/seg10_2024-08-25/day_53.parquet (trading_day=20240828, events=11393652)
+export 9/13 {'seg_idx': 6, 'skipped': False, 'days': 5, 'wall_seconds': 14503.877903223038, 'trading_days': [20240729, 20240730, 20240731, 20240801, 20240802]}
+  Saved 258854 rows to results/esu24_session_raw/seg11_2024-09-01/day_56.parquet (trading_day=20240902, events=1323940)
+  Saved 731012 rows to results/esu24_session_raw/seg10_2024-08-25/day_54.parquet (trading_day=20240829, events=15713662)
+  Saved 727000 rows to results/esu24_session_raw/seg11_2024-09-01/day_57.parquet (trading_day=20240903, events=14021085)
+  Saved 813880 rows to results/esu24_session_raw/seg11_2024-09-01/day_58.parquet (trading_day=20240904, events=15101189)
+  Saved 651768 rows to results/esu24_session_raw/seg10_2024-08-25/day_55.parquet (trading_day=20240830, events=12470148)
+  Saved 756778 rows to results/esu24_session_raw/seg11_2024-09-01/day_59.parquet (trading_day=20240905, events=14164422)
+export 10/13 {'seg_idx': 10, 'skipped': False, 'days': 5, 'wall_seconds': 4392.149693965912, 'trading_days': [20240826, 20240827, 20240828, 20240829, 20240830]}
+  Saved 731036 rows to results/esu24_session_raw/seg12_2024-09-08/day_61.parquet (trading_day=20240909, events=11571562)
+  Saved 788128 rows to results/esu24_session_raw/seg07_2024-08-04/day_40.parquet (trading_day=20240809, events=13736317)
+  Saved 779156 rows to results/esu24_session_raw/seg11_2024-09-01/day_60.parquet (trading_day=20240906, events=17872924)
+  Saved 701186 rows to results/esu24_session_raw/seg12_2024-09-08/day_62.parquet (trading_day=20240910, events=12324983)
+export 11/13 {'seg_idx': 11, 'skipped': False, 'days': 5, 'wall_seconds': 4082.2723519802094, 'trading_days': [20240902, 20240903, 20240904, 20240905, 20240906]}
+  Saved 744918 rows to results/esu24_session_raw/seg12_2024-09-08/day_63.parquet (trading_day=20240911, events=16507429)
+export 12/13 {'seg_idx': 7, 'skipped': False, 'days': 5, 'wall_seconds': 14812.833552122116, 'trading_days': [20240805, 20240806, 20240807, 20240808, 20240809]}
+export 13/13 {'seg_idx': 12, 'skipped': False, 'days': 3, 'wall_seconds': 1699.0522730350494, 'trading_days': [20240909, 20240910, 20240911]}
+EXPORT_ALL_WALL 21942.5s

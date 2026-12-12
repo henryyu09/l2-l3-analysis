@@ -3,6 +3,7 @@
 
 import logging
 from typing import Optional
+from itertools import islice
 from sortedcontainers import SortedDict
 from dataclasses import dataclass, field
 from collections import deque
@@ -247,6 +248,23 @@ class RollingEventTracker:
         last = self._last_fill_ts.get(side, {}).get(price_tq, 0)
         return 0 if last == 0 else now_ns - last
 
+_SNAPSHOT_KEYS: dict[int, tuple[tuple[str, str, str, str, str, str], ...]] = {}
+
+
+def _snapshot_level_keys(levels: int):
+    keys = _SNAPSHOT_KEYS.get(levels)
+    if keys is None:
+        keys = tuple(
+            (
+                f"bid_px_{i:02d}", f"bid_sz_{i:02d}", f"bid_ct_{i:02d}",
+                f"ask_px_{i:02d}", f"ask_sz_{i:02d}", f"ask_ct_{i:02d}",
+            )
+            for i in range(levels)
+        )
+        _SNAPSHOT_KEYS[levels] = keys
+    return keys
+
+
 class Book:
     """Full L3 order book reconstructed from MBO events.
 
@@ -271,6 +289,13 @@ class Book:
         # orders only. It does not reset this value, so a later event
         # for a different instrument still raises in apply.
         self.instrument_id: int | None = None
+        # Cached per-price quantity totals. Invariant: each total equals
+        # the sum of quantities of the orders in that side's level list
+        # at that price. Maintained at every Book.apply mutation site
+        # and in _remove_order. Pure speed: snapshot reads these totals
+        # instead of re-summing every order at every level.
+        self._bid_level_totals: dict[int, int] = {}
+        self._ask_level_totals: dict[int, int] = {}
 
     def apply(self, event: "L3Event") -> None:
         """Process a single MBO event and update book state.
@@ -307,6 +332,7 @@ class Book:
             levels = self.bids if event.side == "BID" else self.asks
             if event.price_tq not in levels:
                 levels[event.price_tq] = [] # first order at this price level
+            self._adjust_total(state, state.quantity)
             levels[event.price_tq].append(state) # back of FIFO queue
             self._events.record_add(event.side, event.price_tq, event.timestamp_ns)
             
@@ -317,6 +343,7 @@ class Book:
                     if event.cancel_qty >= state.quantity:
                         self._remove_order(event.order_id)
                     else:
+                        self._adjust_total(state, -event.cancel_qty)
                         state.quantity -= event.cancel_qty
             else:
                 self._remove_order(event.order_id)
@@ -338,8 +365,10 @@ class Book:
                 level = self.bids if state.side == "BID" else self.asks
                 if event.price_tq not in level:
                     level[event.price_tq] = [] # first order at this price level
+                self._adjust_total(state, state.quantity)
                 level[event.price_tq].append(state) # back of FIFO queue
             else:
+                self._adjust_total(state, event.quantity - state.quantity)
                 state.quantity = event.quantity
         
         elif event.action in ("TRADE", "FILL"):
@@ -360,6 +389,8 @@ class Book:
             self.orders_by_id.clear()
             self.bids.clear()
             self.asks.clear()
+            self._bid_level_totals.clear()
+            self._ask_level_totals.clear()
         
         elif event.action == "NONE":
             pass
@@ -375,17 +406,35 @@ class Book:
             for ``levels`` levels on each side.
         """
         data: dict[str,object] = {}
-        for i in range(levels):
-            for side_key, side_dict in [("bid", self.bids), ("ask", self.asks)]:
-                info = self._level_info(side_dict, i)
-                if info is not None:
-                    data[f"{side_key}_px_{i:02d}"] = info[0]
-                    data[f"{side_key}_sz_{i:02d}"] = info[1]
-                    data[f"{side_key}_ct_{i:02d}"] = info[2]
-                else:
-                    data[f"{side_key}_px_{i:02d}"] = None
-                    data[f"{side_key}_sz_{i:02d}"] = None
-                    data[f"{side_key}_ct_{i:02d}"] = None
+        bid_top = list(islice(reversed(self.bids.items()), levels))
+        ask_top = list(islice(self.asks.items(), levels))
+        bid_totals = self._bid_level_totals
+        ask_totals = self._ask_level_totals
+        for i, (bpx, bsz, bct, apx, asz, act) in enumerate(_snapshot_level_keys(levels)):
+            if i < len(bid_top):
+                price, orders = bid_top[i]
+                total = bid_totals.get(price)
+                if total is None:
+                    total = sum(order.quantity for order in orders)
+                data[bpx] = price
+                data[bsz] = total
+                data[bct] = len(orders)
+            else:
+                data[bpx] = None
+                data[bsz] = None
+                data[bct] = None
+            if i < len(ask_top):
+                price, orders = ask_top[i]
+                total = ask_totals.get(price)
+                if total is None:
+                    total = sum(order.quantity for order in orders)
+                data[apx] = price
+                data[asz] = total
+                data[act] = len(orders)
+            else:
+                data[apx] = None
+                data[asz] = None
+                data[act] = None
         if timestamp_ns is not None:
             data["timestamp_ns"] = timestamp_ns
 
@@ -417,16 +466,36 @@ class Book:
             pos += order.quantity
         return None
     
+    def _adjust_total(self, state: OrderState, delta: int) -> None:
+        """Apply the delta before changing the level or its orders."""
+        totals = self._bid_level_totals if state.side == "BID" else self._ask_level_totals
+        price = state.price_tq
+        total = totals.get(price)
+        if total is None:
+            levels = self.bids if state.side == "BID" else self.asks
+            total = sum(order.quantity for order in levels[price])
+        totals[price] = total + delta
+
     def _remove_order(self, order_id: str) -> None:
         state = self.orders_by_id.pop(order_id, None)
         if state is None:
             return # order already gone
         levels = self.bids if state.side == "BID" else self.asks
         if state.price_tq in levels:
-            levels[state.price_tq] = [
-                order for order in levels[state.price_tq] if order.order_id != order_id
-            ]
-            if not levels[state.price_tq]: del levels[state.price_tq]
+            kept = []
+            removed_qty = 0
+            for order in levels[state.price_tq]:
+                if order.order_id == order_id:
+                    removed_qty += order.quantity
+                else:
+                    kept.append(order)
+            if kept:
+                self._adjust_total(state, -removed_qty)
+                levels[state.price_tq] = kept
+            else:
+                del levels[state.price_tq]
+                totals = self._bid_level_totals if state.side == "BID" else self._ask_level_totals
+                totals.pop(state.price_tq, None)
     
     def _level_info(self, levels: SortedDict, idx: int) -> tuple[int, int, int] | None:
         """Returns the information of the idx-th best level.
@@ -446,7 +515,11 @@ class Book:
             price, orders = levels.peekitem(-(idx + 1)) # best bid = highest price
         else:
             price, orders = levels.peekitem(idx) # best ask = lowest price
-        return (price, sum(order.quantity for order in orders), len(orders))
+        totals = self._bid_level_totals if levels is self.bids else self._ask_level_totals
+        total = totals.get(price)
+        if total is None:
+            total = sum(order.quantity for order in orders)
+        return (price, total, len(orders))
 
 
 def spawn_label(

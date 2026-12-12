@@ -1,0 +1,36 @@
+WROTE results/esu24/q4_criterion.md (predeclared)
+trading days: 63 from 20240617 to 20240911
+feature columns: 95
+folds: 3
+  fold1 train 20240617-20240726 purge [20240729] val 20240730-20240812
+  fold2 train 20240617-20240812 purge [20240813] val 20240814-20240827
+  fold3 train 20240617-20240827 purge [20240828] val 20240829-20240911
+FOLD 1 thresholds lo=144.042 hi=162.441 ticks
+ fold1 BID train stride rows=460768
+FIRST_FIT 16.43s projected=2608.6s
+  s2_head train usable=94179 censored_filled_excluded=0
+  s2_f100 train usable=14302 censored_filled_excluded=0
+  s2_f5s train usable=216225 censored_filled_excluded=1
+  val rows side=4223823 censored_filled_tox1s={'f1s': 0, 'f100': 0, 'f5s': 16}
+  registry appended 18 entries
+ fold1 BID done wall_side=121.6s
+ fold1 ASK train stride rows=460769
+time: command terminated abnormally
+      152.82 real       158.18 user        30.07 sys
+          4667473920  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+             6304071  page reclaims
+              112430  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                1294  voluntary context switches
+              281133  involuntary context switches
+       1111779695178  instructions retired
+        451344182599  cycles elapsed
+          4803812504  peak memory footprint

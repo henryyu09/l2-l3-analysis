@@ -31,6 +31,7 @@
 
 from pathlib import Path
 from dataclasses import dataclass, field
+import heapq
 
 import polars as pl
 
@@ -154,6 +155,17 @@ def _process_files(
     active: list[ActiveLabel] = []
     pending_adverse: list[_PendingAdverse] = []
     label_day: dict[int, int] = {}
+    # Hot-loop indexes. Pure speed only: they name the labels an
+    # event can affect under ActiveLabel.on_event, so the dispatch
+    # below calls on_event only where the former call to every
+    # active label could change state. Emission and adverse
+    # scheduling order stay in spawn order.
+    expiry_heap: list = []
+    labels_by_order: dict[str, dict[int, ActiveLabel]] = {}
+    labels_by_side_price: dict[tuple[str, int], dict[int, ActiveLabel]] = {}
+    label_spawn_ahead: dict[int, tuple[str, ...]] = {}
+    label_seq_counter = 0
+    pending_next_check_at: int | None = None
     days: dict[int, _DayState] = {}
     day_order: list[int] = []
     accounting: list[dict] = []
@@ -193,23 +205,100 @@ def _process_files(
         ))
         label.emitted_horizons.add(h)
 
+    def _drop_label_indexes(label: ActiveLabel) -> None:
+        # Remove a departed label from the dispatch indexes. The
+        # spawn-time ahead order list drives the by-order cleanup,
+        # because FILL consumption may have deleted some of those
+        # orders from label.ahead_orders before the label departs.
+        lid = id(label)
+        sp_key = (label.side, label.price_tq)
+        bucket = labels_by_side_price.get(sp_key)
+        if bucket is not None:
+            bucket.pop(lid, None)
+            if not bucket:
+                del labels_by_side_price[sp_key]
+        for oid in label_spawn_ahead.pop(lid, ()):
+            obucket = labels_by_order.get(oid)
+            if obucket is not None:
+                obucket.pop(lid, None)
+                if not obucket:
+                    del labels_by_order[oid]
+
+    def _remove_active_label(label: ActiveLabel) -> None:
+        active.remove(label)
+        del label_day[id(label)]
+        _drop_label_indexes(label)
+
+    def _schedule_adverse_for_fill(label: ActiveLabel, spawn_day: int) -> None:
+        nonlocal pending_next_check_at
+        # A fill after the longest fill horizon is unfilled on
+        # every horizon. It schedules no adverse checks and
+        # creates no toxic or delta-mid outcome, and it is not
+        # counted as censored.
+        if label.fill_time_ns > label.timestamp_ns + longest_horizon_ns:
+            return
+        if book.bids and book.asks:
+            mid_at_fill = (
+                book.bids.peekitem(-1)[0] + book.asks.peekitem(0)[0]
+            ) / 2.0
+            for ah in adv_horizons:
+                check_at = label.fill_time_ns + ah
+                pending_adverse.append(_PendingAdverse(
+                    label_ts=label.timestamp_ns,
+                    side=label.side,
+                    trading_day=spawn_day,
+                    fill_time_ns=label.fill_time_ns,
+                    mid_at_fill=mid_at_fill,
+                    horizon_ns=ah,
+                    check_at=check_at,
+                ))
+                if pending_next_check_at is None or check_at < pending_next_check_at:
+                    pending_next_check_at = check_at
+        else:
+            for ah in adv_horizons:
+                ck = ("censored_no_mid_at_fill", ah)
+                dst = days[spawn_day]
+                dst.censored[ck] = dst.censored.get(ck, 0) + 1
+
     def _expire_labels_before(ts: int) -> None:
         # Emit horizons whose deadline is before ts. Callers invoke
         # this only when ts advanced past the prior live timestamp,
         # so every row at a deadline timestamp has been processed
         # and a fill completing at the exact deadline is recorded.
-        for label in active[:]:
+        # The heap holds one entry per label per horizon, pushed at
+        # spawn. Due entries are collected and emitted in spawn
+        # order, then horizon order, which is the order the former
+        # full scan of the active list produced. Heap entries for
+        # labels that already departed are skipped through the
+        # label_day membership check, as in the former scan.
+        if not expiry_heap or expiry_heap[0][0] >= ts:
+            return
+        due = []
+        while expiry_heap and expiry_heap[0][0] < ts:
+            _deadline, seq, h_idx, label = heapq.heappop(expiry_heap)
             spawn_day = label_day.get(id(label))
             if spawn_day is None or spawn_day not in days:
                 continue
-            for h in horizons_ns:
-                if h not in label.emitted_horizons and label.timestamp_ns + h < ts:
-                    _emit_label(days[spawn_day], label, h)
+            if horizons_ns[h_idx] in label.emitted_horizons:
+                continue
+            due.append((seq, h_idx, label, spawn_day))
+        if not due:
+            return
+        due.sort(key=lambda item: (item[0], item[1]))
+        completed = []
+        for _seq, h_idx, label, spawn_day in due:
+            _emit_label(days[spawn_day], label, horizons_ns[h_idx])
             if len(label.emitted_horizons) == len(horizons_ns):
-                active.remove(label)
-                del label_day[id(label)]
+                completed.append(label)
+        if completed:
+            done_ids = {id(label) for label in completed}
+            active[:] = [label for label in active if id(label) not in done_ids]
+            for label in completed:
+                label_day.pop(id(label), None)
+                _drop_label_indexes(label)
 
     def _censor_pending_adverse(reason: str, key: int | None = None) -> None:
+        nonlocal pending_next_check_at
         for pa in pending_adverse[:]:
             if key is not None and pa.trading_day != key:
                 continue
@@ -217,6 +306,7 @@ def _process_files(
             ck = (reason, pa.horizon_ns)
             counts[ck] = counts.get(ck, 0) + 1
             pending_adverse.remove(pa)
+        pending_next_check_at = min((pa.check_at for pa in pending_adverse), default=None)
 
     def _flush_label(state: _DayState, label: ActiveLabel) -> None:
         for h in horizons_ns:
@@ -239,6 +329,10 @@ def _process_files(
                 _flush_label(state, label)
         active.clear()
         label_day.clear()
+        expiry_heap.clear()
+        labels_by_order.clear()
+        labels_by_side_price.clear()
+        label_spawn_ahead.clear()
         _censor_pending_adverse("censored_at_reseed")
         next_label_time_by_side.update(BID=None, ASK=None)
         book = Book()
@@ -250,12 +344,11 @@ def _process_files(
         # Flush labels spawned in this day that have not emitted
         # every horizon. The observed fill outcome is kept. The
         # flush is counted per side in the accounting row.
-        for label in active[:]:
+        for label in list(active):
             if label_day.get(id(label)) != key:
                 continue
             _flush_label(state, label)
-            active.remove(label)
-            del label_day[id(label)]
+            _remove_active_label(label)
         # Pending adverse checks in this day never saw a valid mid.
         # They stay null downstream and are counted as censored.
         reason = (
@@ -649,44 +742,88 @@ def _process_files(
             )
             # Fill detection runs before book.apply, so the book
             # still holds the pre-event state for mid capture.
-            for label in active[:]:
-                spawn_day = label_day[id(label)]
-                if spawn_day != current_key and (
-                    not boundary_auction or label.timestamp_ns + longest_horizon_ns < ts
-                ):
-                    continue
-                filled = label.on_event(event, book)
-                if label.auction_censored_at_ns is not None:
-                    active.remove(label)
-                    del label_day[id(label)]
-                    days[spawn_day].auction_censored_origins.add((label.timestamp_ns, label.side))
-                    continue
-                if not filled:
-                    continue
-                # A fill after the longest fill horizon is unfilled
-                # on every horizon. It schedules no adverse checks
-                # and creates no toxic or delta-mid outcome, and it
-                # is not counted as censored.
-                if label.fill_time_ns <= label.timestamp_ns + longest_horizon_ns:
-                    if book.bids and book.asks:
-                        mid_at_fill = (
-                            book.bids.peekitem(-1)[0] + book.asks.peekitem(0)[0]
-                        ) / 2.0
-                        for ah in adv_horizons:
-                            pending_adverse.append(_PendingAdverse(
-                                label_ts=label.timestamp_ns,
-                                side=label.side,
-                                trading_day=spawn_day,
-                                fill_time_ns=label.fill_time_ns,
-                                mid_at_fill=mid_at_fill,
-                                horizon_ns=ah,
-                                check_at=label.fill_time_ns + ah,
-                            ))
-                    else:
-                        for ah in adv_horizons:
-                            ck = ("censored_no_mid_at_fill", ah)
-                            dst = days[spawn_day]
-                            dst.censored[ck] = dst.censored.get(ck, 0) + 1
+            # Dispatch calls on_event only where it can change
+            # state, per the branches in ActiveLabel.on_event:
+            # an identified FILL affects only same-side labels at
+            # the fill price, a CANCEL or MODIFY affects only
+            # same-side labels still tracking the event order, a
+            # NONE-side TRADE or FILL with fill_qty > 0 can censor
+            # any eligible label, and CLEAR_BOOK invalidates any
+            # eligible label. Bucket iteration stays in spawn
+            # order, as the former active-list scan did. A label
+            # that already filled or was invalidated returns at
+            # the top of on_event, so it needs no call. book.apply
+            # below still runs for every event.
+            act = event.action
+            if act == "FILL" and event.side != "NONE" and event.fill_qty > 0:
+                bucket = labels_by_side_price.get((event.side, event.price_tq))
+                if bucket:
+                    for label in list(bucket.values()):
+                        lid = id(label)
+                        spawn_day = label_day.get(lid)
+                        if spawn_day is None or spawn_day != current_key:
+                            continue
+                        filled = label.on_event(event, book)
+                        if label.auction_censored_at_ns is not None:
+                            _remove_active_label(label)
+                            days[spawn_day].auction_censored_origins.add((label.timestamp_ns, label.side))
+                            continue
+                        if filled:
+                            _schedule_adverse_for_fill(label, spawn_day)
+            elif act in ("CANCEL", "MODIFY") and event.side != "NONE":
+                bucket = labels_by_order.get(event.order_id)
+                if bucket:
+                    for label in list(bucket.values()):
+                        lid = id(label)
+                        spawn_day = label_day.get(lid)
+                        if spawn_day is None or spawn_day != current_key:
+                            continue
+                        if label.fill_time_ns != -1 or label.invalidated:
+                            continue
+                        if label.side != event.side:
+                            continue
+                        if event.order_id not in label.ahead_orders:
+                            # Stale bucket entry: an earlier FILL
+                            # consumed this order from the label.
+                            # Membership never returns after spawn,
+                            # so the entry can go.
+                            bucket.pop(lid, None)
+                            continue
+                        filled = label.on_event(event, book)
+                        if label.auction_censored_at_ns is not None:
+                            _remove_active_label(label)
+                            days[spawn_day].auction_censored_origins.add((label.timestamp_ns, label.side))
+                            continue
+                        if filled:
+                            _schedule_adverse_for_fill(label, spawn_day)
+                        if event.order_id not in label.ahead_orders:
+                            bucket.pop(lid, None)
+                    if not bucket:
+                        labels_by_order.pop(event.order_id, None)
+            elif act == "CLEAR_BOOK" or (
+                act in ("TRADE", "FILL")
+                and event.side == "NONE"
+                and event.fill_qty > 0
+            ):
+                for label in list(active):
+                    spawn_day = label_day[id(label)]
+                    if spawn_day != current_key and (
+                        not boundary_auction or label.timestamp_ns + longest_horizon_ns < ts
+                    ):
+                        continue
+                    filled = label.on_event(event, book)
+                    if label.auction_censored_at_ns is not None:
+                        _remove_active_label(label)
+                        days[spawn_day].auction_censored_origins.add((label.timestamp_ns, label.side))
+                        continue
+                    if not filled:
+                        continue
+                    _schedule_adverse_for_fill(label, spawn_day)
+            # Every other action is a provable no-op in on_event:
+            # ADD falls through to the final return, a
+            # side-carrying TRADE returns at its branch, NONE
+            # fails the side check, and an identified FILL with
+            # fill_qty <= 0 returns at its quantity check.
 
             book.apply(event)
 
@@ -702,6 +839,13 @@ def _process_files(
                     if label is not None:
                         active.append(label)
                         label_day[id(label)] = current_key
+                        for h_idx, h in enumerate(horizons_ns):
+                            heapq.heappush(expiry_heap, (ts + h, label_seq_counter, h_idx, label))
+                        label_seq_counter += 1
+                        label_spawn_ahead[id(label)] = tuple(label.ahead_orders)
+                        labels_by_side_price.setdefault((label.side, label.price_tq), {})[id(label)] = label
+                        for oid in label.ahead_orders:
+                            labels_by_order.setdefault(oid, {})[id(label)] = label
                         if side == "ASK":
                             state.labels_spawned_ask += 1
                         else:
@@ -720,22 +864,33 @@ def _process_files(
 
             # Fire adverse checks whose time has come. The book
             # has applied this event, per the existing convention.
-            for pa in pending_adverse[:]:
-                if pa.trading_day == current_key and ts >= pa.check_at:
-                    if book.bids and book.asks:
-                        mid_now = (
-                            book.bids.peekitem(-1)[0] + book.asks.peekitem(0)[0]
-                        ) / 2.0
-                        mid_chg = mid_now - pa.mid_at_fill
-                        toxic = adverse_toxic(mid_chg, pa.side)
-                        days[pa.trading_day].adverse_results[
-                            (pa.label_ts, pa.side, pa.horizon_ns)
-                        ] = (toxic, mid_chg)
+            # pending_next_check_at is the earliest pending check
+            # time, so quiet events skip the scan entirely. Fired
+            # checks leave in list order, as the former scan did.
+            if pending_next_check_at is not None and ts >= pending_next_check_at:
+                kept_pending = []
+                next_due = None
+                for pa in pending_adverse:
+                    if pa.trading_day == current_key and ts >= pa.check_at:
+                        if book.bids and book.asks:
+                            mid_now = (
+                                book.bids.peekitem(-1)[0] + book.asks.peekitem(0)[0]
+                            ) / 2.0
+                            mid_chg = mid_now - pa.mid_at_fill
+                            toxic = adverse_toxic(mid_chg, pa.side)
+                            days[pa.trading_day].adverse_results[
+                                (pa.label_ts, pa.side, pa.horizon_ns)
+                            ] = (toxic, mid_chg)
+                        else:
+                            ck = ("censored_no_mid_at_check", pa.horizon_ns)
+                            dst = days[pa.trading_day]
+                            dst.censored[ck] = dst.censored.get(ck, 0) + 1
                     else:
-                        ck = ("censored_no_mid_at_check", pa.horizon_ns)
-                        dst = days[pa.trading_day]
-                        dst.censored[ck] = dst.censored.get(ck, 0) + 1
-                    pending_adverse.remove(pa)
+                        kept_pending.append(pa)
+                        if next_due is None or pa.check_at < next_due:
+                            next_due = pa.check_at
+                pending_adverse[:] = kept_pending
+                pending_next_check_at = next_due
 
     if closing_key is not None:
         _finalize_day(closing_key, "session_end")
