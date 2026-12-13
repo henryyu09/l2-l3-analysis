@@ -21,6 +21,13 @@ function fail(message) {
   app.quit()
 }
 
+// A request cannot reach the sidecar before it reports its port. Reads that the
+// renderer asks for on mount wait here instead of failing with a missing base.
+async function ready() {
+  for (let i = 0; !base && i < 120 && !stopping; i++) await sleep(250)
+  if (!base) throw new Error('Sidecar startup timed out')
+}
+
 // Only the app window main frame may invoke a handler.
 function trustedFrame(event) {
   return !!win && !win.isDestroyed() && event.sender === win.webContents &&
@@ -64,14 +71,25 @@ async function start() {
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   ipcMain.handle('status', async event => {
     trusted(event)
-    for (let i = 0; !base && i < 120 && !stopping; i++) await sleep(250)
-    if (!base) throw new Error('Sidecar startup timed out')
+    await ready()
     const response = await request('/health', { signal: AbortSignal.timeout(5000) })
     return { ...await response.json(), version: app.getVersion() }
   })
   ipcMain.handle('inventory', async event => {
     trusted(event)
     return (await request('/inventory')).json()
+  })
+  ipcMain.handle('cache', async event => {
+    trusted(event)
+    await ready()
+    return (await request('/cache')).json()
+  })
+  ipcMain.handle('gaps', async event => {
+    trusted(event)
+    await ready()
+    const response = await request('/gaps')
+    if (!response.ok) throw new Error(`Cannot read coverage: ${response.statusText || response.status}`)
+    return response.json()
   })
   ipcMain.handle('load', async (event, request_) => {
     trusted(event)
@@ -104,6 +122,15 @@ async function start() {
     trusted(event)
     const response = await request('/cancel', { method: 'POST' })
     if (!response.ok) throw new Error('Cannot cancel replay load')
+  })
+  ipcMain.handle('cacheJob', async (event, action, day) => {
+    trusted(event)
+    await ready()
+    if (!['clear', 'rebuild'].includes(action) || typeof day !== 'string' || !dayId.test(day)) {
+      throw new Error('Invalid cache action')
+    }
+    const response = await request('/cache', { method: 'POST', body: JSON.stringify({ action, day }) })
+    if (!response.ok) throw new Error('Cannot start the cache action')
   })
   ipcMain.handle('slice', async (event, day, format, request_) => {
     trusted(event)

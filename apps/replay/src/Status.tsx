@@ -4,7 +4,7 @@ import { selected, utcClock } from './export'
 import type { Operation, Retry } from './retry'
 import { shortcuts } from './shortcuts'
 
-export type Job = { label: string; stage: string; cancelDisabled: boolean }
+export type Job = { verb: string; label: string; stage: string; cancelDisabled: boolean }
 
 export function StatusBar({ frame, day, model, sidecar, job, retry, run, retryNow, onHelp }: {
   frame?: Frame; day: { id: string }; model: string | null; sidecar: string; job?: Job
@@ -28,8 +28,8 @@ export function StatusBar({ frame, day, model, sidecar, job, retry, run, retryNo
     <span className="optional">Model {model ?? 'Unavailable'}</span>
     <span className={'keep ' + (sidecar === 'Online' ? 'bid' : 'ask')}>Sidecar {sidecar}</span>
     {job && <>
-      <span role="status" className="bid job">{`Loading ${job.label} · ${job.stage}`}</span>
-      <button aria-label="Cancel load" disabled={job.cancelDisabled} onClick={() => run({ kind: 'cancel' })}>Cancel</button>
+      <span role="status" className="bid job">{`${job.verb} ${job.label} · ${job.stage}`}</span>
+      <button aria-label="Cancel job" disabled={job.cancelDisabled} onClick={() => run({ kind: 'cancel' })}>Cancel</button>
     </>}
     {retry.state === 'failed' && <>
       <span role="alert" className="ask error" title={retry.message}>{retry.message}</span>

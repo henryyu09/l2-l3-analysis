@@ -2,8 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('replay', {
   status: () => ipcRenderer.invoke('status'),
   inventory: () => ipcRenderer.invoke('inventory'),
+  cache: () => ipcRenderer.invoke('cache'),
+  gaps: () => ipcRenderer.invoke('gaps'),
   load: day => ipcRenderer.invoke('load', day),
   cancel: () => ipcRenderer.invoke('cancel'),
+  cacheJob: (action, day) => ipcRenderer.invoke('cacheJob', action, day),
   slice: (day, format, request) => ipcRenderer.invoke('slice', day, format, request),
   prints: () => ipcRenderer.invoke('prints'),
   overlay: day => ipcRenderer.invoke('overlay', day),

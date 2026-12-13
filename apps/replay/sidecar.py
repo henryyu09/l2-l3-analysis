@@ -13,8 +13,9 @@ import polars as pl
 
 from qsim.frozen_model import load_manifest
 from qsim.l3_recon import RollingEventTracker, spawn_label
-from .day import CACHE, STRIDE, checkpoints, event, events, predictions, restore, session_rows
-from .inventory import DATASETS, FROZEN, NS, discover, inventory
+from .cache import artifact_paths, clear, listing, rebuild
+from .day import STRIDE, checkpoints, event, events, prepare, predictions, restore, session_rows
+from .inventory import DATASETS, FROZEN, NS, discover, inventory, manifest
 
 FPS = 30
 HISTORY = 24
@@ -432,6 +433,21 @@ def instant(ns):
     return datetime.fromtimestamp(ns // NS, UTC).strftime('%Y-%m-%d %H:%M:%S')
 
 
+def precise(ns):
+    """A UTC clock for one instant with all nine fractional digits.
+
+    A break between two decisions is a range, so both of its ends name the exact
+    decision instant and never a rounded second.
+    """
+    at = int(ns)
+    return f'{datetime.fromtimestamp(at // NS, UTC).strftime("%Y-%m-%d %H:%M:%S")}.{at % NS:09d}'
+
+
+def breaks(timestamps):
+    """Indexes of the decisions that follow a step of more than one second."""
+    return np.flatnonzero(np.diff(np.asarray(timestamps)) > NS)
+
+
 def coverage_gaps(timestamps):
     """Decision instants that follow a step of more than one second.
 
@@ -439,7 +455,76 @@ def coverage_gaps(timestamps):
     longer step marks a break in the decision stream, whether the market paused
     or the stored decisions are missing.
     """
-    return int(np.count_nonzero(np.diff(np.asarray(timestamps)) > NS))
+    return int(len(breaks(timestamps)))
+
+
+def day_coverage(timestamps, start, close):
+    """Coverage of one session, read from its sorted decision instants.
+
+    The session is covered wherever two decisions are at most one second apart,
+    which is the break that coverage_gaps counts. Every break states the interval
+    between its two decisions, so a day shows each missing range and not only the
+    widest one, and the covered span is the stored span minus those breaks as a
+    fraction of the session from its open to its close. A day without a decision
+    states nothing. The session report counts its gaps from the same paired
+    decision instants.
+    """
+    stamps = np.asarray(timestamps)
+    if not len(stamps):
+        return None
+    index = breaks(stamps)
+    lengths = np.diff(stamps)[index] / NS
+    total = float(lengths.sum())
+    missing = [dict(start=precise(stamps[i]), end=precise(stamps[i + 1])) for i in index]
+    largest = None
+    if missing:
+        at = int(np.argmax(lengths))
+        largest = dict(start=precise(stamps[index[at]]), end=precise(stamps[index[at] + 1]))
+    covered = (int(stamps[-1]) - int(stamps[0]) - total * NS) / (close - start)
+    return dict(gaps=len(missing), total=round(total, 3), largest=largest, missing=missing,
+                covered=round(min(1.0, max(0.0, covered)), 4))
+
+
+COVERAGE = {}
+
+
+def paired_decisions(frame):
+    ordered = frame.sort('timestamp_ns')
+    sides = {s: ordered.filter(pl.col('side') == s) for s in ('BID', 'ASK')}
+    stamps = sides['BID']['timestamp_ns'].to_numpy()
+    if not np.array_equal(stamps, sides['ASK']['timestamp_ns'].to_numpy()):
+        raise ValueError('Expected paired spawns')
+    return sides, stamps
+
+
+def session_coverage(session):
+    """Coverage diagnostics of one day, read once per stored label file."""
+    path = session.days[-1] if session.days else None
+    try:
+        info = path.stat()
+    except (AttributeError, OSError):
+        return None
+    memo = str(path), info.st_size, info.st_mtime_ns
+    if memo not in COVERAGE:
+        try:
+            frame = pl.read_parquet(path, columns=['timestamp_ns', 'side'])
+        except (OSError, pl.exceptions.PolarsError):
+            return None
+        _, stamps = paired_decisions(frame)
+        # The close is the normal end of the session, one hour before the next
+        # open, as the report and the coverage warning state it.
+        COVERAGE[memo] = day_coverage(stamps, session.start, session.end - 3600 * NS)
+    return COVERAGE[memo]
+
+
+def coverage_listing(sessions):
+    """Per day coverage diagnostics, without the days that hold no decisions."""
+    days = []
+    for session in sessions:
+        day = session_coverage(session)
+        if day:
+            days.append(dict(id=f'{session.dataset}:{session.date}', **day))
+    return dict(days=days)
 
 
 def brier_scores(sides, outcome='filled_1000000000ns'):
@@ -633,7 +718,7 @@ class Replay:
         _, self.symbol, self.instrument = DATASETS[session.dataset]
         progress('Verifying frozen model')
         start = monotonic()
-        CACHE.mkdir(exist_ok=True)
+        prepare()
         # Prior-session levels are read once here and cached for the process, so
         # no frame, seek or replay step ever computes them again.
         progress('Loading prior session levels')
@@ -646,11 +731,8 @@ class Replay:
         labels = pl.read_parquet(session.days[-1], columns=[
             'timestamp_ns', 'side', 'filled_1000000000ns', 'toxic_1000000000ns',
             'spread_tq', 'bid_sz_00', 'ask_sz_00', 'bid_px_00', 'ask_px_00'])
-        joined = labels.join(probs, on=['timestamp_ns', 'side'], how='left').sort('timestamp_ns')
-        self.sides = {s: joined.filter(pl.col('side') == s) for s in ('BID', 'ASK')}
-        self.spawns = self.sides['BID']['timestamp_ns'].to_numpy()
-        if not np.array_equal(self.spawns, self.sides['ASK']['timestamp_ns'].to_numpy()):
-            raise ValueError('Expected paired spawns')
+        joined = labels.join(probs, on=['timestamp_ns', 'side'], how='left')
+        self.sides, self.spawns = paired_decisions(joined)
         self.regimes = regime_spans(self.sides['BID'], self.start)
         if np.any(self.spawns[HISTORY:] - self.spawns[:-HISTORY] < 2*NS):
             raise ValueError('Spawn cadence exceeds outcome window')
@@ -1141,20 +1223,59 @@ class Clock:
 class Loader:
     def __init__(self):
         self.lock = Lock()
-        self.clock = self.current = self.loading = self.progress = self.error = None
+        self.clock = self.current = self.loading = self.progress = self.error = self.job = None
         self.cancelled = False
 
     def status(self):
         with self.lock:
-            return dict(current=self.current, loading=self.loading, error=self.error,
+            return dict(current=self.current, loading=self.loading, job=self.job, error=self.error,
                         progress='Cancelling' if self.cancelled else self.progress)
 
     def start(self, day, cursor=None):
         with self.lock:
             if self.loading or not isinstance(day, str) or not day:
                 raise ValueError('Invalid load')
-            self.loading, self.progress, self.error = day, 'Checking coverage', None
+            self.job, self.loading, self.progress, self.error = 'load', day, 'Checking coverage', None
             Thread(target=self.load, args=(day, cursor), daemon=True).start()
+
+    def start_cache(self, action, day):
+        """Start one cache job for a day: clear or rebuild its derived artifacts."""
+        if action not in ('clear', 'rebuild') or not isinstance(day, str) or not day:
+            raise ValueError('Invalid cache action')
+        with self.lock:
+            if self.loading:
+                raise ValueError('Another job is running')
+            self.job, self.loading, self.progress, self.error = action, day, 'Reading the cache', None
+            Thread(target=self.cache_job, args=(action, day), daemon=True).start()
+
+    def cache_job(self, action, day):
+        error = None
+        try:
+            sessions = list(discover())
+            session = next((item for item in sessions if item.describe()['id'] == day), None)
+            if session is None:
+                raise ValueError('Unknown day')
+            model = manifest()
+            paths = artifact_paths(session, model)
+            if action == 'clear':
+                clear(paths, self.update, report=self.report)
+            else:
+                rebuild(session, model, paths, self.update)
+        except InterruptedError:
+            # The job stopped at a stage that changes nothing, so it states the stop.
+            error = 'Cancelled'
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+        with self.lock:
+            # A cancel that arrives after the last stage changes nothing, so it
+            # never reports a cache job that did write its artifacts as cancelled.
+            self.error = error
+            self.job = self.loading = self.progress = None
+            self.cancelled = False
+
+    def report(self, progress):
+        with self.lock:
+            self.progress = progress
 
     def update(self, progress):
         with self.lock:
@@ -1181,7 +1302,7 @@ class Loader:
                 self.error = error
                 if clock:
                     self.clock, self.current = clock, day
-            self.loading = self.progress = None
+            self.job = self.loading = self.progress = None
             self.cancelled = False
 
 
@@ -1210,6 +1331,13 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(self.server.loader.status())
         elif self.path == '/inventory':
             self.respond(inventory())
+        elif self.path == '/cache':
+            self.respond(listing(list(discover()), manifest()))
+        elif self.path == '/gaps':
+            try:
+                self.respond(coverage_listing(list(discover())))
+            except ValueError as exc:
+                self.send_error(422, str(exc))
         elif self.path in ('/spawn', '/event', '/day') and self.server.loader.clock:
             clock = self.server.loader.clock
             with clock.changed:
@@ -1258,6 +1386,9 @@ class Handler(BaseHTTPRequestHandler):
             command = json.loads(self.rfile.read(size))
             if self.path == '/load':
                 loader.start(**command)
+                return self.respond(loader.status())
+            if self.path == '/cache':
+                loader.start_cache(**command)
                 return self.respond(loader.status())
             if self.path == '/slice':
                 clock = loader.clock

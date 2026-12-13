@@ -8,7 +8,9 @@ const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay
   spawns: 2, fills: 1, toxic: 0 }
 const other = { ...day, date: '2025-03-10', id: 'bear:2025-03-10' }
 const frame = {
-  day, selection: { ns: '1741699200123456789', source: 'time' },
+  // The sidecar stamps every frame with its clock version, and the workspace
+  // waits for a settled frame at that version before it opens a new drawer.
+  version: 1, day, selection: { ns: '1741699200123456789', source: 'time' },
   index: 1, prints: 3, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
   stream: [0, 2], coverage: [0, 2], bid: [], ask: [], queue: [], tape: [], bars: [],
   curves: { BID: [], ASK: [] }, interval: 1000, depth: 10, markers: [],
@@ -31,10 +33,27 @@ const close = Date.UTC(2025, 2, 11, 21)
 // well below the candle range, so the price scale has to fit the overlay for the
 // line to land inside the pane.
 const prints = new Int32Array([0, 300, 1, 0, 60000, 304, 2, 0, 119000, 300, 1, 0])
-const commands = [], slices = []
-let current = null, copied, saved, inventoryReads = 0
+// Two prepared days of derived cache, as the sidecar reports them: real sizes,
+// write times and the coverage breaks of the stored decisions.
+const artifacts = () => [
+  { kind: 'Fill probabilities', bytes: 3145728, modified: '2025-03-11 13:00:00' },
+  { kind: 'FIFO checkpoints', bytes: 2097152, modified: '2025-03-11 13:00:01' },
+]
+const cached = [
+  { id: 'bear:2025-03-11', dataset: 'bear', date: '2025-03-11', bytes: 5242880,
+    rebuildable: true, artifacts: artifacts() },
+  { id: 'bear:2025-03-10', dataset: 'bear', date: '2025-03-10', bytes: 0, rebuildable: true, artifacts: [] },
+]
+const gaps = { days: [{ id: 'bear:2025-03-11', gaps: 2, total: 3600.5,
+  largest: { start: '2025-03-11 08:14:03.250000000', end: '2025-03-11 09:14:03.750000000' },
+  missing: [
+    { start: '2025-03-11 08:14:03.250000000', end: '2025-03-11 09:14:03.750000000' },
+    { start: '2025-03-11 10:00:00.000000000', end: '2025-03-11 10:00:00.500000000' },
+  ], covered: 0.9643 }] }
+const commands = [], slices = [], cacheActions = [], cacheFails = []
+let current = null, copied, saved, inventoryReads = 0, cacheRunning = 0, cacheError = null
 const output = path.join(dir, 'slice.json')
-let truncate = false
+let truncate = false, failCoverage = true
 dialog.showSaveDialog = async (_, options) => {
   saved = options.defaultPath
   return saved.endsWith('-slice.json') ? { canceled: false, filePath: output } : { canceled: true }
@@ -44,7 +63,41 @@ dialog.showErrorBox = (_, message) => { console.error(message); app.quit() }
 // Keep the real preload, IPC handlers and frame stream. No market data is required.
 global.fetch = async (url, options) => {
   switch (new URL(url).pathname) {
-    case '/health': return Response.json({ current })
+    case '/health': {
+      // A cache job reports the same health shape as a load while it runs.
+      const running = Date.now() < cacheRunning
+      const action = cacheActions.at(-1)?.action
+      return Response.json({ current, job: running ? action : null, loading: running ? day.id : null,
+        error: running ? null : cacheError,
+        progress: running ? (action === 'rebuild' ? 'Building FIFO checkpoints' : 'Clearing FIFO checkpoints') : null })
+    }
+    case '/gaps':
+      if (failCoverage) {
+        failCoverage = false
+        return new Response(null, { status: 422, statusText: 'Expected paired spawns' })
+      }
+      return Response.json(gaps)
+    case '/cache': {
+      if (options?.method === 'POST') {
+        const body = JSON.parse(options.body)
+        cacheActions.push(body)
+        cacheRunning = Date.now() + 800
+        cacheError = cacheFails.shift() ?? null
+        // A failed job changes nothing and reports through the retry operation.
+        if (cacheError) return Response.json({})
+        // A clear removes that day's derived artifacts and a rebuild writes them.
+        for (const item of cached) {
+          if (item.id !== body.day) continue
+          item.artifacts = body.action === 'clear' ? [] : artifacts()
+          item.bytes = item.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0)
+        }
+        return Response.json({})
+      }
+      const total = cached.reduce((sum, item) => sum + item.bytes, 0)
+      return Response.json({ total, datasets: [
+        { id: 'bear', bytes: total, days: cached.map(item => ({ ...item, artifacts: [...item.artifacts] })) },
+        { id: 'esu24', bytes: 0, days: [] }, { id: 'dataset9', bytes: 0, days: [] }] })
+    }
     case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }, other], model: 'test' })
     case '/load': current = JSON.parse(options.body).day; return Response.json({})
     case '/prints': return new Response(prints.buffer, { headers: {
@@ -175,6 +228,171 @@ app.once('browser-window-created', (_, win) => {
         { start: 0, end: 2000000000, side: 'BOTH', probability: 'both', whole: true })), /Incomplete day slice/)
       assert.equal(await readFile(output, 'utf8'), bytes)
       assert.ok(!(await readdir(dir)).some(file => file.startsWith('.replay-')))
+      // The cache manager lists the real artifacts of each day, names the day and
+      // the bytes that a clear frees, and runs the clear as a sidecar job.
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 180; i++) {
+            if (check()) return
+            await new Promise(requestAnimationFrame)
+          }
+          throw Error(document.body.innerText)
+        }
+        const header = text => [...document.querySelectorAll('header button')].find(b => b.textContent === text)
+        const drawer = () => [...document.querySelectorAll('dialog[open]')].find(item => !item.classList.contains('cache'))
+        const dayRow = date => [...document.querySelectorAll('dialog[open] button.day')]
+          .find(item => item.textContent.includes(date))
+        // Column five of a browser row is the derived cache of that day.
+        const cachedCell = date => dayRow(date).querySelectorAll('span')[3].textContent
+        header('Open a day').click()
+        await wait(() => dayRow('2025-03-11'))
+        if (cachedCell('2025-03-11') !== '5.0 MB') throw Error(`browser cache: ${cachedCell('2025-03-11')}`)
+        drawer().close()
+        await wait(() => !dayRow('2025-03-11'))
+
+        header('Cache').click()
+        const manager = () => document.querySelector('dialog.cache[open]')
+        await wait(() => manager() && manager().innerText.includes('5.0 MB'))
+        const rows = () => [...manager().querySelectorAll('tbody tr:not(.group)')]
+        await wait(() => rows().length === 2)
+        // Every artifact states its own size and write time, newest day first.
+        const first = rows()[0].innerText
+        for (const field of ['2025-03-11', 'Fill probabilities · 3.0 MB · 2025-03-11 13:00:00 UTC',
+          'FIFO checkpoints · 2.0 MB · 2025-03-11 13:00:01 UTC']) {
+          if (!first.includes(field)) throw Error(`row missing ${field}: ${first}`)
+        }
+        await wait(() => manager().querySelector('[role=alert]')?.innerText.includes('Expected paired spawns'))
+        ;[...manager().querySelectorAll('button')].find(b => b.textContent === 'Retry coverage').click()
+        // The coverage detail names the largest break by both of its ends.
+        await wait(() => manager().innerText.includes('2 · 1h 00m total'))
+        for (const field of ['Largest 2025-03-11 08:14:03.250000000 → 2025-03-11 09:14:03.750000000 UTC', '96.4%']) {
+          if (!manager().innerText.includes(field)) throw Error(`coverage missing ${field}`)
+        }
+        // Every missing range unfolds below the summary, to the nanosecond.
+        manager().querySelector('details summary').click()
+        const entries = [...rows()[0].querySelectorAll('details[open] ol li')].map(li => li.innerText)
+        for (const range of [
+          '2025-03-11 08:14:03.250000000 → 2025-03-11 09:14:03.750000000 UTC',
+          '2025-03-11 10:00:00.000000000 → 2025-03-11 10:00:00.500000000 UTC',
+        ]) {
+          if (!entries.includes(range)) throw Error(`Missing list entry: ${range}`)
+        }
+        // A table that overflows its dialog would clip the actions column.
+        const table = manager().querySelector('.table')
+        if (table.scrollWidth > table.clientWidth + 1) {
+          throw Error(`cache table overflows: ${table.scrollWidth} in ${table.clientWidth}`)
+        }
+        // Clearing asks first, names the day and the bytes, and holds the safe
+        // action, so the destructive button is never the default focus.
+        rows()[0].querySelector('[aria-label^="Clear the derived cache"]').click()
+        await wait(() => manager().innerText.includes('free 5.0 MB'))
+        if (document.activeElement?.textContent !== 'Keep') {
+          throw Error(`focused ${document.activeElement?.textContent}`)
+        }
+        ;[...manager().querySelectorAll('.confirm button')].find(b => b.textContent === 'Clear day').click()
+        await wait(() => manager().innerText.includes('Clearing 2025-03-11 · Clearing FIFO checkpoints'))
+        await wait(() => rows()[0].innerText.includes('0 B'))
+        if (manager().innerText.includes('5.0 MB')) throw Error('stale size after the clear')
+        manager().close()
+        await wait(() => !manager())
+
+        // The day browser states the new cache, so a clear shows there too.
+        header('Open a day').click()
+        await wait(() => dayRow('2025-03-11') && cachedCell('2025-03-11') === '-')
+        drawer().close()
+        await wait(() => !dayRow('2025-03-11'))
+
+        // A rebuild asks too, then runs as the same kind of job and restores the bytes.
+        header('Cache').click()
+        await wait(() => manager() && rows().length === 2)
+        rows()[0].querySelector('[aria-label^="Rebuild the derived cache"]').click()
+        await wait(() => manager().innerText.includes('replace 0 B'))
+        if (document.activeElement?.textContent !== 'Keep') {
+          throw Error(`focused ${document.activeElement?.textContent}`)
+        }
+        ;[...manager().querySelectorAll('.confirm button')].find(b => b.textContent === 'Rebuild day').click()
+        await wait(() => manager().innerText.includes('Rebuilding 2025-03-11 · Building FIFO checkpoints'))
+        await wait(() => rows()[0].innerText.includes('5.0 MB'))
+        manager().close()
+        await wait(() => !manager())
+        header('Open a day').click()
+        await wait(() => dayRow('2025-03-11') && cachedCell('2025-03-11') === '5.0 MB')
+        drawer().close()
+        await wait(() => !dayRow('2025-03-11'))
+      })
+      // A failed clear reports through Retry, and the retry reads the new sizes in
+      // the manager and in the browser, which no action refreshed before.
+      cacheFails.push('Cache directory is read only')
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 180; i++) {
+            if (check()) return
+            await new Promise(requestAnimationFrame)
+          }
+          throw Error(document.body.innerText)
+        }
+        const header = text => [...document.querySelectorAll('header button')].find(b => b.textContent === text)
+        const drawer = () => [...document.querySelectorAll('dialog[open]')].find(item => !item.classList.contains('cache'))
+        const dayRow = date => [...document.querySelectorAll('dialog[open] button.day')]
+          .find(item => item.textContent.includes(date))
+        const cachedCell = date => dayRow(date).querySelectorAll('span')[3].textContent
+        const manager = () => document.querySelector('dialog.cache[open]')
+        const rows = () => [...manager().querySelectorAll('tbody tr:not(.group)')]
+        const retry = () => [...manager().querySelectorAll('.line button')].find(b => b.textContent === 'Retry')
+        header('Cache').click()
+        await wait(() => manager() && rows().length === 2 && rows()[0].innerText.includes('5.0 MB'))
+        rows()[0].querySelector('[aria-label^="Clear the derived cache"]').click()
+        await wait(() => manager().innerText.includes('free 5.0 MB'))
+        ;[...manager().querySelectorAll('.confirm button')].find(b => b.textContent === 'Clear day').click()
+        await wait(() => manager().innerText.includes('Cache directory is read only'))
+        if (!rows()[0].innerText.includes('5.0 MB')) throw Error('a failed clear changed the cache')
+        retry().click()
+        await wait(() => rows()[0].innerText.includes('0 B'))
+        manager().close()
+        await wait(() => !manager())
+        header('Open a day').click()
+        await wait(() => dayRow('2025-03-11') && cachedCell('2025-03-11') === '-')
+        drawer().close()
+        await wait(() => !dayRow('2025-03-11'))
+      })
+      // A failed rebuild keeps the empty cache, and its retry writes the bytes.
+      cacheFails.push('Cache directory is read only')
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 180; i++) {
+            if (check()) return
+            await new Promise(requestAnimationFrame)
+          }
+          throw Error(document.body.innerText)
+        }
+        const header = text => [...document.querySelectorAll('header button')].find(b => b.textContent === text)
+        const drawer = () => [...document.querySelectorAll('dialog[open]')].find(item => !item.classList.contains('cache'))
+        const dayRow = date => [...document.querySelectorAll('dialog[open] button.day')]
+          .find(item => item.textContent.includes(date))
+        const cachedCell = date => dayRow(date).querySelectorAll('span')[3].textContent
+        const manager = () => document.querySelector('dialog.cache[open]')
+        const rows = () => [...manager().querySelectorAll('tbody tr:not(.group)')]
+        const retry = () => [...manager().querySelectorAll('.line button')].find(b => b.textContent === 'Retry')
+        header('Cache').click()
+        await wait(() => manager() && rows().length === 2 && rows()[0].innerText.includes('0 B'))
+        rows()[0].querySelector('[aria-label^="Rebuild the derived cache"]').click()
+        await wait(() => manager().innerText.includes('replace 0 B'))
+        ;[...manager().querySelectorAll('.confirm button')].find(b => b.textContent === 'Rebuild day').click()
+        await wait(() => manager().innerText.includes('Cache directory is read only'))
+        if (!rows()[0].innerText.includes('0 B')) throw Error('a failed rebuild changed the cache')
+        retry().click()
+        await wait(() => rows()[0].innerText.includes('5.0 MB'))
+        manager().close()
+        await wait(() => !manager())
+        header('Open a day').click()
+        await wait(() => dayRow('2025-03-11') && cachedCell('2025-03-11') === '5.0 MB')
+        drawer().close()
+        await wait(() => !dayRow('2025-03-11'))
+      })
+      assert.deepEqual(cacheActions, [
+        { action: 'clear', day: day.id }, { action: 'rebuild', day: day.id },
+        { action: 'clear', day: day.id }, { action: 'clear', day: day.id },
+        { action: 'rebuild', day: day.id }, { action: 'rebuild', day: day.id }])
       win.webContents.setBackgroundThrottling(false)
       await run(() => document.querySelector('[aria-label="Session bands"]').click())
       const bars = [4, 3, 2, 1].map(s => [close / 1000 - s, 100, 101, 99, 101, 1, 1])

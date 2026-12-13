@@ -73,6 +73,7 @@ A file that crosses the next session open cannot replay.
 
 ESH25 and ESU24 require both UTC dates as `YYYYMMDD.parquet` under `results/bear_converted/` or `results/esu24_converted/`, respectively.
 The badges indicate file presence, not a full validation of the event stream.
+The Derived cache column states the bytes of the derived artifacts of that day, or a dash when the day has none.
 June 2026 dataset9 has no supported tick source and is coverage-only.
 Opening a day requires `results/frozen/manifest.json` and its checkpoint and calibration files.
 The hash on Home indicates verified files, not a resident inference model.
@@ -80,22 +81,61 @@ The first five sessions, or sessions without all five prior exports, use pooled 
 
 The sidecar verifies both model artifacts against the manifest at every load.
 It writes only local replay caches to `.cache/`.
-Delete that directory with the app closed to rebuild predictions and FIFO checkpoints after code changes.
+After a code change, rebuild one day from the cache manager, or delete that directory with the app closed to rebuild every day.
 Cache keys include source file sizes and modification times, and prediction keys also include the manifest digest.
+
+## Cache manager
+
+**Cache** in the header of Home or of the workspace opens the cache manager.
+The manager lists every dataset and every prepared day with the derived artifacts of that day: the real file size and the UTC write time of each artifact, a total for the day, a total for the dataset and a total for the cache root.
+The totals count the artifacts of the current cache keys only, so a file that an older key or a stopped writer left in the root is not counted.
+It reads what the sidecar already reports and adds no storage format of its own.
+Without the frozen manifest the manager states the FIFO checkpoints alone, because the prediction name covers the manifest digest.
+A day without a tick source carries no derived cache and offers no rebuild.
+
+**Rebuild** builds the derived artifacts of one day from its stored exports, through the same code that a load runs.
+It runs as a sidecar job, so it reports a stage, cancels at the next stage boundary and settles the app when it ends.
+It asks first, in a confirmation that names the day and the bytes that it replaces, and the safe action holds the focus.
+Rebuild writes both artifacts in a private directory inside the cache root before it replaces either file.
+It keeps hard links to the old files until both replacements succeed.
+If a replacement fails, it restores the previous files and removes any new artifact that had no predecessor.
+If the filesystem also refuses recovery, the staging directory retains the backups.
+The two replacements are not atomic across a process crash.
+A repeated rebuild writes the same bytes.
+A cancel that arrives after the final stage changes nothing, so the job reports the result of its work and not a cancellation.
+
+**Clear** deletes the derived artifacts of one day and nothing else.
+It asks first, in a confirmation that names the day and the bytes that it frees, and the safe action holds the focus.
+Clear checks every destination and checks for cancellation before it deletes the first artifact.
+After that check, it reports progress but does not stop for cancellation.
+A clear never reaches a source bundle, a converted day file or any file outside the cache root.
+Every write, replace and delete goes through an open descriptor of the cache root.
+A root that is itself a symlink is refused, and so is a path that leaves the root, including through a symlink.
+A cleared day holds no derived artifact, so the next load or rebuild writes them again.
+The manager and the day browser state the new size when the job settles.
+
+A failed cache action reports the same error and **Retry** action as any other operation, and Retry runs the same action on the same day.
+A successful retry reads the new sizes and the coverage, so both the manager and the day browser show its result.
+
+The coverage columns read the stored decisions of each day with the same gap rule as the session report.
+The instants are the sorted bid side of the stored decision pairs, which are the instants that the session report counts.
+A row states the number of breaks of more than one second, their total duration, the largest break with both of its ends in UTC, and the share of the session that carries decisions.
+Every missing range unfolds below the day, with both of its ends to the nanosecond.
+A day without stored decisions shows a dash.
 
 ## Status, help and export
 
 The workspace shows a status strip above the transport.
-It reports play or pause, the speed, the exact UTC cursor with all nine fractional digits, the loaded day, the frozen model tag, sidecar health and any active load with its stage.
+It reports play or pause, the speed, the exact UTC cursor with all nine fractional digits, the loaded day, the frozen model tag, sidecar health and any active job with its stage.
 The strip stays visible during playback.
 Sidecar health refreshes every five seconds, including during playback.
 At narrow widths the strip hides the day, model and speed fields before it shortens the job and error text, so Cancel, Retry and the export actions stay visible.
-It announces load stage changes and failures to screen readers, but not clock ticks.
-**Cancel** on Home or in the strip stops the load at the next stage or FIFO chunk boundary.
-The app settles when the load ends, including a cancelled load.
+It announces job stage changes and failures to screen readers, but not clock ticks.
+**Cancel** on Home, in the strip or in the cache manager stops the running job at the next stage, FIFO chunk or artifact.
+The app settles when the job ends, including a cancelled job.
 If the sidecar stops answering during a load, the app checks the request again when the connection returns.
 Select **Retry** to check immediately.
-A failed load, export, screenshot or copy shows its error with a **Retry** action that runs the same operation again.
+A failed load, cache action, export, screenshot or copy shows its error with a **Retry** action that runs the same operation again.
 A retry uses the original cursor and selection when available.
 For an unavailable day, **Retry** checks current coverage before it tries to load the saved cursor.
 The error clears when the operation succeeds.

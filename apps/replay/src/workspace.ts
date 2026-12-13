@@ -2,6 +2,8 @@ import type { Bookmark, Bounds } from './navigation'
 import type { Frame, Links, Side } from './plots'
 
 const key = 'replay:workspace:v1'
+// The names of the prepared datasets, as the browser and the cache manager show them.
+export const datasets = { bear: 'ESH25', esu24: 'ESU24', dataset9: 'June 2026 · dataset9' }
 export const bookmarkLimit = 100
 export const speeds = [.1, .25, .5, 1, 2, 5, 10, 'max'] as const
 export const tabs = ['Spawn', 'Event', 'Day'] as const

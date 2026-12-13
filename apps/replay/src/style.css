@@ -117,6 +117,30 @@ dialog.popup { margin: auto; width: 460px; height: fit-content; max-height: 80vh
   .transport .primary { width: 68px; }
 }
 
+dialog.popup.cache { width: 980px; }
+.cache .head, .cache .line { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+.cache .head strong { font-size: 16px; }
+.cache .head button, .cache .line button { margin-left: auto; }
+.cache .line button { height: 24px; padding: 0 10px; font-size: 12px; }
+.cache .table { overflow-y: auto; max-height: 54vh; scrollbar-width: thin; }
+.cache table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.cache th, .cache td { text-align: left; vertical-align: top; padding: 7px 8px; border-top: 1px solid #253041; white-space: normal; }
+.cache thead th { position: sticky; top: 0; background: #192331; }
+.cache tr.group th { border-top: 0; padding-top: 16px; color: #95a5bd; font-weight: 600; }
+.cache tr.group th .muted { margin-left: 10px; font-weight: 400; }
+.cache small { display: block; margin-top: 2px; color: #95a5bd; font: 11px ui-monospace, Menlo, monospace; }
+.cache details { margin-top: 4px; color: #95a5bd; }
+.cache summary { cursor: pointer; font: 11px ui-monospace, Menlo, monospace; }
+.cache details ol { margin: 4px 0 0; padding-left: 14px; font: 11px ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.cache details li { margin-top: 2px; }
+.cache td.actions, .cache th:last-child { text-align: right; white-space: nowrap; }
+.cache td.actions button { height: 24px; padding: 0 9px; margin-left: 6px; font-size: 12px; }
+.cache .confirm { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #63343a; border-radius: 6px; background: #24161a; font-size: 12px; }
+.cache .confirm.safe { border-color: #37475d; background: #1b2531; }
+.cache .confirm span { flex: 1; }
+.cache .confirm button { height: 26px; padding: 0 12px; margin-left: 0; font-size: 12px; }
+.cache .confirm .danger { background: #ff807e; border-color: transparent; color: #2a0b0a; }
+.cache .confirm .danger:hover { background: #ffa19f; }
 .home, dialog[open] { display: flex; flex-direction: column; gap: 18px; padding: 24px; }
 .home, dialog:not(.popup) { height: 100vh; }
 .home { max-width: 1320px; margin: auto; }
@@ -130,9 +154,9 @@ button[aria-pressed=true] { border-color: #41dac1; background: #11302f; }
 button:disabled { opacity: .6; cursor: default; }
 .browser { flex: 1; }
 .browser input { cursor: text; width: 210px; border-radius: 4px; padding: 6px 10px; background: #080e17; border: 1px solid #37475d; }
-.day { display: grid; grid-template-columns: 13% 39% 11% 15% 13% 9%; align-items: center; text-align: left; width: 100%; min-height: 40px; height: auto; padding: 8px 16px; border: 0; border-top: 1px solid #253041; border-radius: 0; background: transparent; font-weight: 400; }
+.day { display: grid; grid-template-columns: 12% 33% 10% 12% 12% 12% 9%; align-items: center; text-align: left; width: 100%; min-height: 40px; height: auto; padding: 8px 16px; border: 0; border-top: 1px solid #253041; border-radius: 0; background: transparent; font-weight: 400; }
 .day.columns { position: sticky; top: 0; background: #192331; }
-.day span:last-child:not(:nth-child(5)) { justify-self: end; }
+.day span:last-child:not(:nth-child(6)) { justify-self: end; }
 .day:focus-visible { outline-offset: -2px; }
 
 main h2 select { height: 24px; font-size: 12px; padding: 0 4px; }

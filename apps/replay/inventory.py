@@ -113,9 +113,17 @@ def discover(root=ROOT):
             yield Session(dataset, day, days, files, coverage)
 
 
+def manifest(root=ROOT):
+    """The frozen model manifest, or None when it is missing or incomplete."""
+    try:
+        return load_manifest(root / 'frozen/manifest.json')
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def inventory(root=ROOT):
     try:
-        model = load_manifest(root / 'frozen/manifest.json')['checkpoint']['sha256'][:10]
-    except (OSError, ValueError, KeyError, TypeError):
+        model = manifest(root)['checkpoint']['sha256'][:10]
+    except (KeyError, TypeError):
         model = None
     return dict(model=model, days=[s.describe() for s in discover(root)])

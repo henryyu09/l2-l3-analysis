@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { plots, pick, scrubPreviewMs, type Frame, type Links, type Target } from './plots'
 import { Indicators, volatilityWindows } from './indicators'
 import { LargeTrades, markerAvailability, markerRows, markerStripHeight } from './markers'
 import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
-import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
+import { controlQueue, cursor, datasets, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
+import { formatBytes, type CacheAction, type CacheReport, type CoverageReport } from './cache'
+import { CacheManager } from './CacheManager'
 import { frameBuffer } from './frameBuffer'
 import { exportCsv, exportJson, exportName, screenshotName, selected, type DayStamp, type ExportFormat, type SliceRequest } from './export'
 import { copyLink } from './link'
@@ -24,7 +26,8 @@ type Day = {
   session: boolean; converted: boolean; replay: boolean
 }
 type Status = {
-  version: string; current: string | null; loading: string | null; progress: string | null; error: string | null
+  version: string; current: string | null; loading: string | null; job: string | null
+  progress: string | null; error: string | null
 }
 declare global {
   interface Window {
@@ -40,6 +43,9 @@ declare global {
       screenshot(name: string): Promise<boolean>
       save(name: string, content: string): Promise<void>
       slice(day: DayStamp, format: ExportFormat, request: SliceRequest): Promise<void>
+      cache(): Promise<CacheReport>
+      gaps(): Promise<CoverageReport>
+      cacheJob(action: CacheAction, day: string): Promise<void>
       copy?(text: string): Promise<boolean>
     }
   }
@@ -248,6 +254,7 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
         usePlayback.setState({ inspect: rail !== 'inspector' })
       }}>Inspector</button>
       <button aria-pressed={rail === 'report'} onClick={() => setReport(rail !== 'report')}>Session report</button>
+      <CacheManager run={run} retry={retry} retryNow={retryNow} job={job}/>
     </header>
     <section><h2 className="wick-head">Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
@@ -303,8 +310,6 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
   </main>
 }
 
-const datasets = { bear: 'ESH25', esu24: 'ESU24', dataset9: 'June 2026 · dataset9' }
-
 function Star({ id }: { id: string }) {
   const active = useLibrary(state => state.favorites.includes(id))
   return <button className="star" aria-label={`Favorite ${id}`} aria-pressed={active}
@@ -338,8 +343,8 @@ function History({ days, open, busy }: { days: Day[]; open(day: Day): void; busy
   </>
 }
 
-function Browser({ days, current, open, busy }: {
-  days: Day[]; current?: string | null; open(day: Day): void; busy: boolean
+function Browser({ days, current, cached, open, busy }: {
+  days: Day[]; current?: string | null; cached: Map<string, number>; open(day: Day): void; busy: boolean
 }) {
   const [filter, setFilter] = useState('')
   const [search, setSearch] = useState('')
@@ -361,17 +366,22 @@ function Browser({ days, current, open, busy }: {
         <input type="search" className="ml-auto" placeholder="YYYY-MM-DD" aria-label="Search by date" value={search} onChange={e => setSearch(e.target.value)} />
       </div>
       <div className="overflow-y-auto">
-        <div className="day columns muted"><span>Trading day</span><span>Session coverage · UTC</span><span>Session</span><span>Converted cache</span><span>Depth / ticks</span></div>
-        {rows.map(d => <div className="day-row" key={d.id}><button className="day" onClick={() => open(d)} disabled={busy}>
-          <strong>{d.date}</strong>
-          <span className="font-mono text-[12px]">{d.begin ? `${d.begin} → ${d.end}` : 'Not recorded'}
-            {d.warning && <div className="gold">{d.warning}</div>}
-          </span>
-          <span className={d.session ? 'bid' : 'gold'}>{d.session ? 'Ready' : 'Missing'}</span>
-          <span className={d.converted ? '' : 'muted'}>{d.converted ? 'Present' : 'Missing'}</span>
-          <span className={d.replay ? 'bid' : 'muted'}>{d.replay ? 'Available' : 'Unavailable'}</span>
-          {d.id === current ? <span className="tag">Loaded</span> : d.replay && <span>Open ›</span>}
-        </button><Star id={d.id}/></div>)}
+        <div className="day columns muted"><span>Trading day</span><span>Session coverage · UTC</span><span>Session</span><span>Converted cache</span><span>Derived cache</span><span>Depth / ticks</span></div>
+        {rows.map(d => {
+          const bytes = cached.get(d.id)
+          return <div className="day-row" key={d.id}><button className="day" onClick={() => open(d)} disabled={busy}>
+            <strong>{d.date}</strong>
+            <span className="font-mono text-[12px]">{d.begin ? `${d.begin} → ${d.end}` : 'Not recorded'}
+              {d.warning && <div className="gold">{d.warning}</div>}
+            </span>
+            <span className={d.session ? 'bid' : 'gold'}>{d.session ? 'Ready' : 'Missing'}</span>
+            <span className={d.converted ? '' : 'muted'}>{d.converted ? 'Present' : 'Missing'}</span>
+            {/* The derived cache is what a load builds and what the cache manager clears. */}
+            <span className={bytes ? '' : 'muted'}>{bytes ? formatBytes(bytes) : '-'}</span>
+            <span className={d.replay ? 'bid' : 'muted'}>{d.replay ? 'Available' : 'Unavailable'}</span>
+            {d.id === current ? <span className="tag">Loaded</span> : d.replay && <span>Open ›</span>}
+          </button><Star id={d.id}/></div>
+        })}
         {!rows.length && <p className="p-6 muted">No matching days</p>}
       </div>
     </section>
@@ -379,6 +389,7 @@ function Browser({ days, current, open, busy }: {
 }
 
 function App() {
+  const client = useQueryClient()
   const [workspace, setWorkspace] = useState(false)
   const [message, setMessage] = useState('')
   const [starting, setStarting] = useState<number>()
@@ -392,13 +403,20 @@ function App() {
     refetchInterval: query => !query.state.error && (starting || pending || query.state.data?.loading) ? 300 : 5000 })
   const status = health.data
   const inventory = useQuery({ queryKey: ['inventory'], queryFn: () => window.replay.inventory(), enabled: !!status, retry: false })
+  // The derived cache of each day rides the manager's own query, so the day
+  // browser and the manager read one answer and a rebuild shows in both.
+  const cached = useQuery({ queryKey: ['cache'], queryFn: () => window.replay.cache(), enabled: !!status, retry: false })
+  const sizes = new Map((cached.data?.datasets ?? []).flatMap(
+    group => group.days.map(day => [day.id, day.bytes] as const)))
   const days = inventory.data?.days ?? []
   const current = days.find(day => day.id === status?.current)
   const prototype = days.find(day => day.id === 'bear:2025-03-11')
   // A stale health reply cannot report a live job, so it must not hold the UI busy.
   const busy = !!starting || (!health.error && (!!pending || !!status?.loading))
+  const verb = status?.job === 'clear' ? 'Clearing' : status?.job === 'rebuild' ? 'Rebuilding' : 'Loading'
   const job: Job | undefined = busy
-    ? { label: status?.loading?.split(':')[1] ?? pending?.operation.day.date ?? 'day', stage: status?.progress ?? 'Opening',
+    ? { verb, label: status?.loading?.split(':')[1] ?? pending?.operation.day.date ?? 'day',
+        stage: status?.progress ?? 'Opening',
         cancelDisabled: !status?.loading || status?.progress === 'Cancelling' }
     : undefined
   const sidecar = health.error ? 'Offline' : status ? 'Online' : 'Starting'
@@ -418,6 +436,8 @@ function App() {
       const { links, inspect, tab, bookmarks } = store.load(id) ?? defaults
       usePlayback.setState({ retry: idle, error: undefined, frame: undefined, links, inspect, tab, bookmarks })
       useLibrary.setState(state => opened(state, id))
+      // A load builds the derived cache of the day, so the browser reads it again.
+      void cached.refetch()
       setWorkspace(true)
     } else if (!status.error || status.error === 'Load cancelled') {
       setMessage('Load cancelled')
@@ -477,6 +497,22 @@ function App() {
     if (operation.kind === 'slice') {
       return window.replay.slice(operation.day, operation.format, operation.request)
     }
+    if (operation.kind === 'cache') {
+      await window.replay.cacheJob(operation.action, `${operation.day.dataset}:${operation.day.date}`)
+      // The sidecar runs the job on its own thread, so the app waits for the
+      // health reply that reports it settled, as a day load does.
+      for (;;) {
+        const reply = await health.refetch()
+        if (reply.error) throw reply.error
+        if (!reply.data) throw Error('The cache job lost its sidecar')
+        if (!reply.data.loading) {
+          // A cancel is the user's own stop, so it settles without a failure.
+          if (reply.data.error && reply.data.error !== 'Cancelled') throw Error(reply.data.error)
+          return
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, 300))
+      }
+    }
     if (!operation.target) throw Error('Nothing is selected to export')
     await window.replay.save(exportName(operation.day, operation.target.kind, operation.format, operation.ns),
       operation.format === 'json' ? exportJson(operation.day, operation.target, operation.ns) : exportCsv(operation.day, operation.target, operation.ns))
@@ -497,6 +533,14 @@ function App() {
         usePlayback.setState({ retry: failed(operation, error) })
       }
       return false
+    } finally {
+      // A cache job changes the derived artifacts, so the manager and the day
+      // browser read the new sizes and coverage at every settlement, including a
+      // retry that the manager's own action did not start.
+      if (operation.kind === 'cache') {
+        await Promise.all([client.invalidateQueries({ queryKey: ['cache'] }),
+                           client.invalidateQueries({ queryKey: ['gaps'] })])
+      }
     }
   }
 
@@ -513,7 +557,7 @@ function App() {
   }
 
   const openDay = (day: Day) => { void attempt({ kind: 'load', day, cursor: store.load(day.id)?.cursor }) }
-  const browser = <Browser days={days} current={status?.current} open={openDay} busy={busy} />
+  const browser = <Browser days={days} current={status?.current} cached={sizes} open={openDay} busy={busy} />
   if (workspace && current) return <>
     <Workspace key={current.id} day={current} days={days} model={inventory.data?.model ?? null} sidecar={sidecar} job={job}
       run={attempt} retryNow={retryNow}
@@ -528,12 +572,13 @@ function App() {
       <h1>ES Replay</h1>{status && <span className="muted">v{status.version}</span>}
       <span className="ml-auto">Sidecar <b className={health.error ? 'ask' : 'bid'}>{health.error ? 'Offline' : status ? 'Online' : 'Starting'}</b></span>
       <span>Frozen model <code className="tag">{inventory.data?.model ? `Verified · ${inventory.data.model}` : inventory.isError || inventory.data ? 'Unavailable' : 'Checking'}</code></span>
+      <CacheManager run={attempt} retry={retry} retryNow={retryNow} job={job}/>
     </header>
     <div className="flex items-center gap-4">
       <button disabled={!prototype || busy} onClick={() => prototype && openDay(prototype)}>Open prototype · 2025-03-11</button>
       {current && <button disabled={busy} onClick={() => setWorkspace(true)}>Return to {current.date}</button>}
-      {job && <><span role="status" className="bid">{job.label} · {job.stage}</span>
-        <button aria-label="Cancel load" disabled={job.cancelDisabled} onClick={() => attempt({ kind: 'cancel' })}>Cancel</button></>}
+      {job && <><span role="status" className="bid">{job.verb} {job.label} · {job.stage}</span>
+        <button aria-label="Cancel job" disabled={job.cancelDisabled} onClick={() => attempt({ kind: 'cancel' })}>Cancel</button></>}
       {retry.state === 'failed' && <><span className="ask" role="alert">{retry.message}</span>
         <button onClick={retryNow}>Retry</button></>}
       {retry.state === 'running' && <span className="bid" role="status">Retrying…</span>}
