@@ -25,7 +25,7 @@ declare global {
       inventory(): Promise<{ model: string | null; days: Day[] }>
       load(request: { day: string; cursor?: ReturnType<typeof cursor> }): Promise<void>
       cancel(): Promise<void>
-      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]): Promise<number>
+      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean]): Promise<number>
       subscribe(listener: (json: string) => void): () => void
     }
   }
@@ -87,8 +87,8 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
     </select>
   }
   useEffect(() => {
-    control('display', [intervals[display.interval], depths[display.depth], display.markers])
-  }, [display.interval, display.depth, display.markers])
+    control('display', [intervals[display.interval], depths[display.depth], display.markers, display.volumeProfile])
+  }, [display.interval, display.depth, display.markers, display.volumeProfile])
   const link = (panel: keyof Links) => <button className="link" aria-label={`Link ${panel}`} aria-pressed={links[panel]}
     onClick={() => usePlayback.setState({ links: { ...links, [panel]: !links[panel] } })}>Link</button>
   function click(e: React.MouseEvent<HTMLCanvasElement>) {
@@ -145,10 +145,13 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       </label>
       <button aria-pressed={inspect} onClick={() => usePlayback.setState({ inspect: !inspect })}>Inspector</button>
     </header>
-    <section><h2>Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
+    <section><h2 className="wick-head">Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
+      <label><input type="checkbox" aria-label="Volume bars" checked={display.volumeBars} onChange={() => update({ volumeBars: !display.volumeBars })}/> Volume bars</label>
+      <label><input type="checkbox" aria-label="Volume profile" checked={display.volumeProfile} onChange={() => update({ volumeProfile: !display.volumeProfile })}/> Volume profile</label>
+      <label><input type="checkbox" aria-label="Value area" disabled={!display.volumeProfile} checked={display.valueArea} onChange={() => update({ valueArea: !display.valueArea })}/> Value area</label>
       {link('wick')}</h2><canvas id="markers" hidden={!display.markers}/>
-      <div id="candles" className="flex-1 min-h-0"/></section>
+      <div className="wick-wrap"><div id="candles"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
     <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>
       <div className="ladder"><canvas id="depth"/><div/></div></section>
     {frame ? <Tape frame={frame} links={links} link={link('tape')} select={t => control('select', t)} seek={seek} display={display} update={update}/> : <section className="row-span-2"/>}

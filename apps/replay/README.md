@@ -191,6 +191,76 @@ New days and invalid settings use Default.
 If storage is unavailable, changes apply only to the current workspace.
 Display settings do not restore a day, clock, links, Reveal, Inspector tab or bookmarks.
 
+## Volume bars and volume profile
+
+The wick panel shows volume bars in the bottom 18 percent of the chart pane.
+Volume bars are on by default.
+Turn the Volume bars control off to hide the bars and the Volume label.
+Bars use the selected wick interval (100ms, 1s, 5s, 15s or 1m).
+Teal marks an up bar, red marks a down bar and muted marks a doji bar.
+The label at the top left of the pane reads Volume and the current interval.
+The sidecar sends the latest 150 traded intervals, as for the candles.
+Bars that start after the playhead interval never appear.
+The bar at the playhead contains only trades processed up to the playhead.
+For an exact event step, the playhead is the selected row.
+A backward seek therefore shrinks the current bar to the trades that remain.
+
+The Volume profile control is off by default.
+Turn it on to draw the session-so-far profile at the right edge of the wick chart.
+Profile rows align to the price axis.
+The Point of Control row is gold.
+Rows in the Value Area are teal when the Value Area control is on.
+Rows outside the Value Area are slate.
+The Value Area control is on by default.
+It applies only while the profile is on, and its checkbox is disabled until then.
+The legend at the top of the profile reads POC and the 70 percent Value Area bounds in points.
+The POC price is the centre of the POC row.
+
+The profile uses trades from the Globex session start through the processed playhead only.
+It uses the same trade prefix as the tape and the volume bars.
+Future trades never affect the rows, the POC or the Value Area.
+The sidecar keeps tick-exact traded volume per price and adjusts it by the trade delta on each seek.
+A backward seek subtracts the trades after the new playhead.
+No day reload occurs on seek, toggle or interval change.
+
+Binning is tick-exact first.
+One tick is one price unit in the source data, which is 0.25 points.
+Let the span be the highest traded tick minus the lowest traded tick plus one in the prefix.
+Rows group consecutive ticks from the lowest traded tick.
+The row width in ticks is max(1, round(span / 30)), with Python round ties to even.
+The row count is the ceiling of span divided by the row width.
+The last row can hold fewer ticks than the row width.
+The row count therefore targets about 30 and is not always exactly 30.
+Row boundaries sit half a tick beyond the first and last tick in the row, so adjacent rows touch.
+Rows with no trades inside the span stay in the profile with zero volume.
+Zero-volume ticks at the edge of the span do not extend the profile.
+
+The POC is the row with the most traded volume in the prefix.
+On a tie, the lowest such row is the POC.
+The Value Area starts at the POC row.
+It expands to the larger neighbouring row until the included volume reaches at least 70 percent of the profile total.
+On a neighbour tie, it expands to both neighbours in one step and can pass 70 percent by that step.
+The Value Area is always one contiguous block of rows around the POC.
+
+Volume bars default on, volume profile defaults off and Value Area defaults on.
+All three settings save with the other display controls for the dataset and day.
+Older saved settings without these fields load with those defaults.
+Presets reset all three fields to the defaults.
+
+On the March 11, 2025 prototype tape from the UTC file (1,039,020 trades), one-shot VolumeProfile.through costs were 0.87 ms for a 103,902-trade step, about 3.2 to 4.1 ms for 416,000 to 520,000-trade steps and 7.6 ms for a full-day catch-up.
+Those timings are UTC-file tape timings, not Globex session timings.
+Production session filtering for that session yields 1,052,388 trades (22,372 from March 10 + 1,030,016 from March 11).
+Playback-size steps of 1,000 trades cost about 0.03 ms each.
+Rebuilding a profile from scratch for comparison cost 0.63 ms at 10 percent of the day, 3.8 ms at 50 percent and 7.9 ms at the full day.
+Bars.through cost a median of about 0.16 ms for every interval at 50 percent and at the full day, because all five interval indexes are built at day load.
+An interval switch therefore only rebuilds the latest 150 bars for the new interval.
+
+Scope is limited to the session-so-far profile.
+There is no visible-range profile, because visible-range volume would need trades after the playhead.
+There is no footprint or cluster view.
+POC and Value Area bounds are not saved as drawings.
+There is no multi-day profile.
+
 ## Tape views
 
 Each view ends at the playhead and uses a bounded window.

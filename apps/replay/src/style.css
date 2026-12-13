@@ -18,6 +18,7 @@ main.expanded { grid-template-columns: minmax(0,1fr) max(190px,15%) max(280px,21
 .inspector p, .prints p { padding: 12px; color: #95a5bd; }
 .prints { grid-row: span 2; }
 main h2:not(.queue-head) { gap: 8px; padding: 0 10px; white-space: nowrap; }
+main h2.wick-head { flex-wrap: wrap; height: auto; min-height: 34px; padding-block: 4px; row-gap: 3px; }
 main h2 button, .filters select { height: 24px; padding: 0 7px; font-size: 12px; }
 main .link { font-size: 11px; font-weight: 500; margin-left: auto; padding: 0 6px; color: #95a5bd; }
 main .link[aria-pressed=true] { color: #76dfcf; border-color: #28625e; }
@@ -119,6 +120,9 @@ main .row-span-2 h2 { padding-inline: 6px; gap: 5px; }
   main.expanded h2 select { font-size: 11px; padding: 0 2px; }
   .queue-head .link { margin-left: 0; }
 }
+.wick-wrap { position: relative; flex: 1; min-height: 0; min-width: 0; }
+#candles { position: absolute; inset: 0; }
+.wick-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 #markers { flex: none; height: 21px; }
 #markers[hidden] { display: none; }
 

@@ -24,6 +24,10 @@ export type TransportFrame = {
   jumps: Record<string, [number | null, number | null]>
   speed: number | 'max'; playing: boolean; time: number; ms: number; index: number
 }
+export type Profile = {
+  rows: [number, number, number, number, number][]
+  poc: number | null; vaLow: number | null; vaHigh: number | null; total: number
+}
 export type Frame = TransportFrame & {
   version: number; reveal: boolean
   selection: Selection; firstEvent: number
@@ -32,6 +36,7 @@ export type Frame = TransportFrame & {
   tape: [number, string, number, number, number, number][]; bars: [UTCTimestamp, number, number, number, number, number, number][]
   curves: Record<Side, [number, number, number, number, number, number, number][]>
   interval: number; depth: number; markers: [UTCTimestamp, boolean][]
+  profile?: Profile
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
 export function scrubPreviewMs(ms: number, time: number, scrub: number) {
@@ -42,6 +47,20 @@ export function scrubPreviewMs(ms: number, time: number, scrub: number) {
 }
 export const barTime = (f: Frame) => (f.ms - f.ms % f.interval)/1000
 const price = (px: number) => (px / 4).toFixed(2)
+export const volumeColors = { up: bid + 'b3', down: ask + 'b3', flat: muted + 'b3' } as const
+export function volumeDirection(bar: readonly number[]) {
+  return bar[4] > bar[1] ? 'up' : bar[4] < bar[1] ? 'down' : 'flat'
+}
+export function volumeBarHeight(volume: number, max: number, paneHeight: number) {
+  return volume > 0 && max > 0 ? Math.max(1, volume / max * paneHeight) : 0
+}
+export function profileWidths(rows: Profile['rows'], maxWidth: number) {
+  const max = Math.max(0, ...rows.map(row => row[2]))
+  return rows.map(row => max ? row[2] / max * maxWidth : 0)
+}
+export function profileShade(row: Profile['rows'][number], showValueArea: boolean) {
+  return row[4] ? 'poc' : showValueArea && row[3] ? 'va' : 'outside'
+}
 
 function surface(id: string) {
   const canvas = document.getElementById(id) as HTMLCanvasElement
@@ -275,9 +294,75 @@ export function plots(select: (second: number) => void) {
   chart.subscribeClick(({ time }) => {
     if (typeof time === 'number') select(time)
   })
+  function paneHeight(h: number) {
+    return Math.max(0, h - chart.timeScale().height())
+  }
+  function drawVolume(f: Frame, display: Display) {
+    if (!document.getElementById('volumeBars')) return
+    const { c, w, text } = surface('volumeBars')
+    if (!display.volumeBars || !f.bars.length) return
+    const canvas = c.canvas
+    const bottom = paneHeight(canvas.clientHeight)
+    const pane = bottom * .18
+    const top = bottom - pane
+    const max = Math.max(0, ...f.bars.map(bar => bar[5]))
+    if (!max) return
+    const width = Math.max(1, chart.timeScale().options().barSpacing * .65)
+    const current = barTime(f)
+    for (const bar of f.bars) {
+      if (bar[0] > current + 1e-9) continue
+      const x = chart.timeScale().timeToCoordinate(bar[0])
+      if (x == null) continue
+      const height = volumeBarHeight(bar[5], max, pane)
+      c.fillStyle = volumeColors[volumeDirection(bar)]
+      c.fillRect(x - width / 2, bottom - height, width, height)
+    }
+    c.fillStyle = grid
+    c.fillRect(0, top, w, 1)
+    c.font = '10px system-ui'
+    text(64, top + 7, `Volume \u00b7 ${display.interval}`, muted, 'left')
+  }
+  function drawProfile(f: Frame, display: Display) {
+    if (!document.getElementById('volumeProfile')) return
+    const { c, w, h, text } = surface('volumeProfile')
+    const profile = f.profile
+    if (!display.volumeProfile || !profile?.rows.length) return
+    const bottom = paneHeight(h)
+    const axis = chart.priceScale('right').width() || 56
+    const right = w - axis - 6
+    const maxWidth = Math.min(190, Math.max(60, w * .22))
+    const widths = profileWidths(profile.rows, maxWidth)
+    profile.rows.forEach((row, i) => {
+      const yTop = candles.priceToCoordinate(row[1])
+      const yBottom = candles.priceToCoordinate(row[0])
+      if (yTop == null || yBottom == null) return
+      const y0 = Math.max(0, yTop), y1 = Math.min(bottom, yBottom)
+      if (y1 <= y0) return
+      const shade = profileShade(row, display.valueArea)
+      c.fillStyle = shade === 'poc' ? '#eab86699' : shade === 'va' ? bid + '4d' : '#64748b66'
+      const width = widths[i] > 0 && widths[i] < 1 ? 1 : widths[i]
+      c.fillRect(right - width, y0, width, y1 - y0)
+    })
+    const pocRow = profile.poc != null ? profile.rows[profile.poc] : undefined
+    const lines: [string, string][] = []
+    if (pocRow) lines.push([`POC ${((pocRow[0] + pocRow[1]) / 2).toFixed(2)}`, '#eab866'])
+    if (display.valueArea && profile.vaLow != null && profile.vaHigh != null)
+      lines.push([`VA 70% ${profile.vaLow.toFixed(2)}-${profile.vaHigh.toFixed(2)}`, bid])
+    if (!lines.length) lines.push(['Profile', muted])
+    c.font = '10px system-ui'
+    const textWidth = Math.max(...lines.map(([value]) => c.measureText(value).width))
+    const x = Math.max(8, Math.min(right - maxWidth, right - textWidth))
+    c.fillStyle = '#101722d9'
+    c.fillRect(x - 4, 4, textWidth + 8, lines.length * 13 + 5)
+    lines.forEach(([value, color], i) => text(x, 11 + i * 13, value, color, 'left'))
+  }
   let previous: Frame | undefined
+  let lastDisplay: Display | undefined
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
-    if (previous && !document.getElementById('markers')?.hidden) drawMarkers(previous)
+    if (!previous || !lastDisplay) return
+    if (!document.getElementById('markers')?.hidden) drawMarkers(previous)
+    drawVolume(previous, lastDisplay)
+    drawProfile(previous, lastDisplay)
   })
   return {
     draw(f: Frame, links: Links, display: Display) {
@@ -295,12 +380,20 @@ export function plots(select: (second: number) => void) {
       } else {
         candles.setData(f.bars.map(([time, open, high, low, close]) => ({ time, open, high, low, close, ...highlight(time) })))
         chart.timeScale().fitContent()
+        // fitContent applies on the next chart render. Redraw the overlays
+        // once that render settles, unless a newer frame has taken over.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (previous === f) { drawVolume(f, display); drawProfile(f, display) }
+        }))
       }
       if (display.markers) drawMarkers(f)
+      drawVolume(f, display)
+      drawProfile(f, display)
       depth(f, previous?.depth !== f.depth, linked(links, 'ladder', f))
       probabilities(f, display.probability, linked(links, 'probabilities', f))
       queue(f, linked(links, 'queue', f))
       previous = f
+      lastDisplay = display
     },
     remove: () => chart.remove(),
   }

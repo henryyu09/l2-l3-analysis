@@ -43,8 +43,11 @@ def neighbors(times, now, bounds, start):
 
 
 class Bars:
-    def __init__(self, timestamps, prices, interval):
+    def __init__(self, timestamps, prices, interval, volume=None):
+        # volume is the shared cumulative traded size with a leading zero,
+        # indexed by trade position. It stays None for OHLC-only callers.
         self.px = prices
+        self.volume = volume
         buckets = timestamps // (interval * 1000000)
         self.first = np.flatnonzero(np.diff(buckets, prepend=-1))
         self.times = buckets[self.first] * interval / 1000
@@ -55,10 +58,113 @@ class Bars:
         if not count:
             return []
         last = int(self.first.searchsorted(count)) - 1
+        begin = max(0, last-limit+1)
         rows = [[float(self.times[i]), self.px[self.first[i]], self.high[i], self.low[i],
-                 self.px[self.first[i+1]-1]] for i in range(max(0, last-limit+1), last)]
+                 self.px[self.first[i+1]-1]] for i in range(begin, last)]
         partial = self.px[self.first[last]:count]
-        return rows + [[float(self.times[last]), partial[0], partial.max(), partial.min(), partial[-1]]]
+        rows.append([float(self.times[last]), partial[0], partial.max(), partial.min(), partial[-1]])
+        if self.volume is not None:
+            starts = [int(self.first[i]) for i in range(begin, last)] + [int(self.first[last])]
+            stops = [int(self.first[i]) for i in range(begin+1, last+1)] + [count]
+            for row, start, stop in zip(rows, starts, stops):
+                row.extend([int(self.volume[stop]-self.volume[start]), stop-start])
+        return rows
+
+
+PROFILE_ROWS = 30
+
+
+def empty_profile():
+    return dict(rows=[], poc=None, vaLow=None, vaHigh=None, total=0)
+
+
+def profile_from_ticks(ticks, first_tq):
+    # ticks holds traded volume per tick from first_tq. One ES tick is one
+    # price_tq unit (0.25 points), so row boundaries offset by half a tick.
+    ticks = np.asarray(ticks, dtype=np.int64)
+    active = np.flatnonzero(ticks)
+    if not len(active):
+        return empty_profile()
+    lo, hi = int(active[0]), int(active[-1])
+    ticks, first_tq = ticks[lo:hi+1], int(first_tq) + lo
+    total = int(ticks.sum())
+    width = max(1, round(len(ticks) / PROFILE_ROWS))
+    row_vol = np.add.reduceat(ticks, np.arange(0, len(ticks), width))
+    rows_count = len(row_vol)
+    poc = int(np.argmax(row_vol))
+    va_lo = va_hi = poc
+    included = int(row_vol[poc])
+    while included * 100 < 70 * total and (va_lo > 0 or va_hi < rows_count - 1):
+        left = int(row_vol[va_lo-1]) if va_lo > 0 else -1
+        right = int(row_vol[va_hi+1]) if va_hi < rows_count - 1 else -1
+        if left > right:
+            va_lo -= 1
+            included += left
+        elif right > left:
+            va_hi += 1
+            included += right
+        else:
+            if va_lo > 0:
+                va_lo -= 1
+                included += left
+            if va_hi < rows_count - 1:
+                va_hi += 1
+                included += right
+    rows = []
+    for i, volume in enumerate(row_vol):
+        low_tq = first_tq + i * width
+        high_tq = min(first_tq + len(ticks) - 1, low_tq + width - 1)
+        rows.append([low_tq / 4 - 0.125, high_tq / 4 + 0.125, int(volume),
+                     1 if va_lo <= i <= va_hi else 0, 1 if i == poc else 0])
+    return dict(rows=rows, poc=poc, vaLow=rows[va_lo][0], vaHigh=rows[va_hi][1], total=total)
+
+
+def volume_profile(prices, sizes, count=None):
+    # Build the profile from the first count trades only. Callers pass the
+    # trade count at the playhead, so later trades never enter the result.
+    prices = np.asarray(prices)
+    sizes = np.asarray(sizes)
+    if count is None:
+        count = len(prices)
+    if not 0 <= count <= len(prices):
+        raise ValueError('Profile count outside trades')
+    if not count:
+        return empty_profile()
+    px, sz = prices[:count].astype(np.int64, copy=False), sizes[:count].astype(np.int64, copy=False)
+    first = int(px.min())
+    ticks = np.bincount(px - first, weights=sz, minlength=int(px.max()) - first + 1)
+    return profile_from_ticks(ticks.astype(np.int64), first)
+
+
+class VolumeProfile:
+    # Tick volumes for the loaded day, adjusted to the playhead trade count.
+    # Forward steps add only new trades and backward steps subtract only the
+    # trades after the new playhead, so seeks never rescan the whole prefix.
+    # The full-day price extent only sizes the tick array. Returned rows use
+    # only the active prefix range, as volume_profile does.
+    def __init__(self, prices, sizes):
+        self.prices = np.asarray(prices, dtype=np.int64)
+        self.sizes = np.asarray(sizes, dtype=np.int64)
+        self.count = 0
+        if len(self.prices):
+            self.base = int(self.prices.min())
+            self.ticks = np.zeros(int(self.prices.max()) - self.base + 1, dtype=np.int64)
+        else:
+            self.base, self.ticks = 0, np.zeros(0, dtype=np.int64)
+
+    def through(self, count):
+        if not 0 <= count <= len(self.prices):
+            raise ValueError('Profile count outside trades')
+        if count > self.count:
+            seg = self.prices[self.count:count] - self.base
+            self.ticks += np.bincount(seg, weights=self.sizes[self.count:count],
+                                       minlength=len(self.ticks)).astype(np.int64)
+        elif count < self.count:
+            seg = self.prices[count:self.count] - self.base
+            self.ticks -= np.bincount(seg, weights=self.sizes[count:self.count],
+                                       minlength=len(self.ticks)).astype(np.int64)
+        self.count = count
+        return profile_from_ticks(self.ticks, self.base)
 
 
 def outcome(label, filled, toxic, now, last_event, reveal):
@@ -144,15 +250,19 @@ class Replay:
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
         self.interval, self.depth, self.markers = 1000, 10, False
+        self.volume_profile = False
         timestamps = self.tape['ts_event'].to_numpy()
         prices = self.tape['price_tq'].to_numpy() / 4
-        self.bars = {1000: Bars(timestamps, prices, 1000)}
+        trade_sizes = self.tape['size'].cast(pl.Int64).to_numpy()
+        self.volume = np.r_[0, trade_sizes.cumsum()]
+        self.profile = VolumeProfile(
+            self.tape['price_tq'].to_numpy(), trade_sizes)
+        self.bars = {1000: Bars(timestamps, prices, 1000, self.volume)}
         then = monotonic()
         for interval in INTERVALS:
             if interval != 1000:
-                self.bars[interval] = Bars(timestamps, prices, interval)
+                self.bars[interval] = Bars(timestamps, prices, interval, self.volume)
         print(f'Additional bar indexes: {monotonic()-then:.3f}s')
-        self.volume = np.r_[0, self.tape['size'].cast(pl.Int64).to_numpy().cumsum()]
         self.tape = self.tape.with_columns(acc=pl.col('size').cast(pl.Int64).cum_sum().over(
             pl.col('ts_event') // NS, 'price_tq'))
         progress('Indexing navigation')
@@ -271,11 +381,17 @@ class Replay:
             if self.pinned:
                 self.source = 'event' if value.get('source') == 'event' else 'spawn'
         elif action == 'display':
-            interval, depth, markers = value
+            if not isinstance(value, (list, tuple)) or len(value) not in (3, 4):
+                raise ValueError('Invalid display settings')
+            interval, depth, markers = value[:3]
+            # Legacy-shape rule: a 3-element command has no profile field, so it defaults profile off.
+            profile = value[3] if len(value) == 4 else False
             if (type(interval) is not int or interval not in INTERVALS or type(depth) is not int
-                    or depth not in (5, 10, 25, 0) or type(markers) is not bool):
+                    or depth not in (5, 10, 25, 0) or type(markers) is not bool
+                    or type(profile) is not bool):
                 raise ValueError('Invalid display settings')
             self.interval, self.depth, self.markers = interval, depth, markers
+            self.volume_profile = profile
         elif action == 'play':
             self.playing = bool(value) and self.index < self.limit
         elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
@@ -367,10 +483,7 @@ class Replay:
                 for i, (ts, side, px, size, acc) in enumerate(self.tape.slice(max(0, n-48), min(n, 48)).iter_rows(), max(0, n-48))]
         index = self.bars[self.interval]
         bars = index.through(n)
-        stop = n
-        for bar, start in zip(reversed(bars), reversed(index.first[:index.first.searchsorted(n)])):
-            bar.extend([int(self.volume[stop]-self.volume[start]), int(stop-start)])
-            stop = start
+        profile = self.profile.through(n) if getattr(self, 'volume_profile', False) else None
         queue = []
         for k, item in enumerate(reversed(self.labels)):
             side, label, _, _, trace = item
@@ -389,7 +502,7 @@ class Replay:
                             rows.slice(first, self.next_spawn-first).select('timestamp_ns', 'p_no_fill',
                                                                           'p_toxic', 'raw_p_no_fill', 'raw_p_toxic').iter_rows())
                             if p is not None]
-        return dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
+        frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
@@ -399,6 +512,9 @@ class Replay:
                     jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},
                     interval=self.interval, markers=self.bar_markers(bars), depth=self.depth,
                     bars=bars, tape=tape, queue=queue, curves=curves, **depth)
+        if profile is not None:
+            frame['profile'] = profile
+        return frame
 
 
 class Clock:

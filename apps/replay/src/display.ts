@@ -6,10 +6,12 @@ export type Display = {
   interval: keyof typeof intervals; markers: boolean; depth: keyof typeof depths
   queue: typeof queues[number]; probability: typeof probabilities[number]
   mode: string; sort: string; minimum: string; sideFilter: string; aggressor: boolean; accumulated: boolean
+  volumeBars: boolean; volumeProfile: boolean; valueArea: boolean
 }
 const defaults: Display = {
   interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
   mode: 'Tape', sort: 'Time', minimum: '', sideFilter: 'All', aggressor: true, accumulated: true,
+  volumeBars: true, volumeProfile: false, valueArea: true,
 }
 export const presets: Record<string, Display> = {
   Default: defaults,
@@ -26,7 +28,10 @@ export function loadDisplay(key: string, storage = () => window.localStorage): D
         queues.includes(d.queue) && probabilities.includes(d.probability) && ['Tape','Bar','Spawn'].includes(d.mode) &&
         ['Time','Price','Size','Accumulated'].includes(d.sort) && ['All','Buy','Sell'].includes(d.sideFilter) &&
         typeof d.minimum === 'string' && validMinimum(d.minimum) &&
-        [d.markers, d.aggressor, d.accumulated].every(v => typeof v === 'boolean')) return d
+        [d.markers, d.aggressor, d.accumulated].every(v => typeof v === 'boolean') &&
+        [d.volumeBars, d.volumeProfile, d.valueArea].every(v => v === undefined || typeof v === 'boolean'))
+      return { ...d, volumeBars: d.volumeBars ?? defaults.volumeBars,
+        volumeProfile: d.volumeProfile ?? defaults.volumeProfile, valueArea: d.valueArea ?? defaults.valueArea }
   } catch { /* Invalid JSON or unavailable storage. */ }
   return defaults
 }
