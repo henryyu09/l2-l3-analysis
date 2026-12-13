@@ -1,0 +1,83 @@
+const { app, dialog, clipboard } = require('electron')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const dir = process.argv[2]
+app.setPath('userData', dir)
+const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay: true }
+const frame = {
+  day, selection: { ns: '1741699200123456789', source: 'time' },
+  index: 1, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
+  stream: [0, 2], coverage: [0, 2], bid: [], ask: [], queue: [], tape: [], bars: [],
+  curves: { BID: [], ASK: [] }, interval: 1000, depth: 10, markers: [],
+}
+const commands = []
+let current = null, copied, saved, inventoryReads = 0
+dialog.showSaveDialog = async (_, options) => { saved = options.defaultPath; return { canceled: true } }
+clipboard.writeText = text => { copied = text; throw Error('Copy failed') }
+dialog.showErrorBox = (_, message) => { console.error(message); app.quit() }
+// Keep the real preload, IPC handlers and frame stream. No market data is required.
+global.fetch = async (url, options) => {
+  switch (new URL(url).pathname) {
+    case '/health': return Response.json({ current })
+    case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }], model: 'test' })
+    case '/load': current = day.id; return Response.json({})
+    case '/control': commands.push(JSON.parse(options.body)); return Response.json(1)
+    case '/frames': return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`))
+    } }))
+    default: throw Error(url)
+  }
+}
+app.once('browser-window-created', (_, win) => {
+  win.hide()
+  win.loadFile = async () => {
+    await win.loadURL(require('node:url').pathToFileURL(path.join(dir, 'dist/index.html')).href)
+    const run = fn => win.webContents.executeJavaScript(`(${fn})()`)
+    try {
+      assert.equal((await run(() => window.replay.status())).current, null)
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 150; i++) {
+            if (check()) return
+            await new Promise(resolve => setTimeout(resolve, 20))
+          }
+          throw Error(document.body.innerText)
+        }
+        const button = text => [...document.querySelectorAll('button')].find(b => b.textContent === text)
+        await wait(() => document.querySelector('button.day'))
+        document.querySelector('button.day').click()
+        await wait(() => document.body.innerText.includes('Inspector unavailable'))
+        button('Retry').click()
+        await wait(() => document.querySelector('footer'))
+        const key = (key, target = document.body, options = {}) => {
+          const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })
+          target.dispatchEvent(event)
+          return event.defaultPrevented
+        }
+        if (key(' ', document.querySelector('select')) || key(' ', document.body, { ctrlKey: true }) ||
+          !key('ArrowRight') || !key('ArrowLeft', document.body, { shiftKey: true }) || !key('?') ||
+          !document.querySelector('.help[open]') || key(' ')) throw Error('Keyboard dispatch failed')
+        document.querySelector('.help').close()
+        button('Copy link').click()
+        await wait(() => document.body.innerText.includes('Copy failed'))
+        button('CSV').click()
+        await wait(() => document.body.innerText.includes('Nothing is selected'))
+        if (document.body.innerText.includes('Copy failed') || !button('Retry')) throw Error('Stale failure')
+      })
+      assert.deepEqual(commands.filter(c => c.action !== 'display'), [{ action: 'event', value: 1 }, { action: 'spawn', value: -1 }])
+      assert.equal(copied, 'esreplay://bear:2025-03-11?ns=1741699200123456789')
+      const ns = '1741699200123456790'
+      const event = { index: 2, ns, action: 'T', side: 'B', price: 22450, size: 2, order: null, flags: 128 }
+      win.webContents.send('frame', JSON.stringify({ ...frame, selection: { source: 'event', ns, event } }))
+      await run(async () => {
+        while (!document.querySelector('[aria-label="Export event as CSV"]')) await new Promise(requestAnimationFrame)
+        document.querySelector('.status .info button').click()
+        while (document.querySelector('.status .info button, .status [role=status]')) await new Promise(requestAnimationFrame)
+      })
+      assert.match(saved, /123456790-event\.csv$/)
+      console.log('Replay smoke passed')
+    } catch (error) { console.error(error) }
+    finally { app.quit() }
+  }
+})
+require('../electron/main.cjs')

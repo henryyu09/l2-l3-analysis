@@ -12,7 +12,7 @@ export const defaults: View = {
   links: { wick: true, ladder: true, tape: true, queue: true, probabilities: true },
   inspect: true, tab: 'Spawn', bookmarks: [],
 }
-type Cursor = {
+export type Cursor = {
   ns: string; speed: Frame['speed']; sessionOnly: boolean; source: Frame['selection']['source']
   event: number | null; pin: { index: number; side: Side; ns: string } | null
 }

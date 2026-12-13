@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { plots, pick, scrubPreviewMs, type Frame, type Links, type Target } from './plots'
 import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
-import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Library, type View } from './workspace'
+import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
 import { frameBuffer } from './frameBuffer'
+import { exportCsv, exportJson, exportName, screenshotName, selected } from './export'
+import { copyLink } from './link'
+import { failed, idle, retryOnce, type Operation, type Retry } from './retry'
+import { HelpDialog, StatusBar, type Job } from './Status'
 import { PROFILE_ROWS_MAX, PROFILE_ROWS_MIN, PROFILE_WIDTH_MAX, PROFILE_WIDTH_MIN, clampProfileRows, clampProfileWidth, depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
 import './style.css'
 
@@ -23,10 +27,13 @@ declare global {
     replay: {
       status(): Promise<Status>
       inventory(): Promise<{ model: string | null; days: Day[] }>
-      load(request: { day: string; cursor?: ReturnType<typeof cursor> }): Promise<void>
+      load(request: { day: string; cursor?: Cursor }): Promise<void>
       cancel(): Promise<void>
       control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean, number]): Promise<number>
       subscribe(listener: (json: string) => void): () => void
+      screenshot(name: string): Promise<boolean>
+      save(name: string, content: string): Promise<boolean>
+      copy?(text: string): Promise<boolean>
     }
   }
 }
@@ -34,7 +41,7 @@ declare global {
 const store = workspaceStore()
 const useLibrary = create<Library>(() => store.library())
 useLibrary.subscribe(library => store.organize(library))
-const usePlayback = create<View & { frame?: Frame; error?: string }>(() => defaults)
+const usePlayback = create<View & { frame?: Frame; error?: string; retry: Retry }>(() => ({ ...defaults, retry: idle }))
 let lastSave = 0
 function save() {
   const { frame, ...view } = usePlayback.getState()
@@ -48,18 +55,23 @@ usePlayback.subscribe((next, prev) => {
 })
 window.addEventListener('beforeunload', save)
 
-function Controls() {
+function Controls({ onHelp }: { onHelp(): void }) {
   const { frame, bookmarks } = usePlayback()
-  return frame && <Transport frame={frame} control={control} bookmarks={bookmarks}
+  return frame && <Transport frame={frame} control={control} bookmarks={bookmarks} onHelp={onHelp}
     save={bookmarks => usePlayback.setState({ bookmarks })} />
 }
 const controls = controlQueue(window.replay.control, error => usePlayback.setState({ error }))
 const { control } = controls
 
-function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): void }) {
-  const { frame, error, links, inspect, tab } = usePlayback()
+function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
+  day: Day; model: string | null; sidecar: string; job?: Job
+  run(operation: Operation): Promise<boolean>; retryNow(): void; home(): void; browse(): void
+}) {
+  const { frame, error, links, inspect, tab, retry } = usePlayback()
   const { reveal, regime } = frame ?? {}
   const [leaving, setLeaving] = useState(false)
+  const help = useRef<HTMLDialogElement>(null)
+  const openHelp = useCallback(() => help.current?.showModal(), [])
   async function pauseThen(next: () => void) {
     setLeaving(true)
     try {
@@ -173,7 +185,10 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       <div className="orders">{sides.map(s => <canvas key={s} id={s} onClick={click}/>)}</div>
     </section>
     {inspect && (frame ? <Inspector frame={frame} probability={display.probability} tab={tab} setTab={tab => usePlayback.setState({ tab })}/> : <section className="inspector"/>)}
-    <Controls />
+    <StatusBar frame={frame} day={day} model={model} sidecar={sidecar} job={job}
+      retry={retry} run={run} retryNow={retryNow} onHelp={openHelp}/>
+    <Controls onHelp={openHelp}/>
+    <HelpDialog dialog={help}/>
   </main>
 }
 
@@ -255,52 +270,140 @@ function Browser({ days, current, open, busy }: {
 function App() {
   const [workspace, setWorkspace] = useState(false)
   const [message, setMessage] = useState('')
-  const [requested, setRequested] = useState('')
+  const [starting, setStarting] = useState<number>()
+  const [pending, setPending] = useState<{ operation: Extract<Operation, { kind: 'load' }>; request: number }>()
+  const retry = usePlayback(state => state.retry)
   const drawer = useRef<HTMLDialogElement>(null)
+  // One token per operation scopes retry state writes, one per load scopes the request.
+  const operations = useRef(0)
+  const requests = useRef(0)
   const health = useQuery({ queryKey: ['status'], queryFn: () => window.replay.status(), retry: false,
-    refetchInterval: query => requested || query.state.data?.loading ? 300 : workspace ? false : 5000 })
+    refetchInterval: query => !query.state.error && (starting || pending || query.state.data?.loading) ? 300 : 5000 })
   const status = health.data
   const inventory = useQuery({ queryKey: ['inventory'], queryFn: () => window.replay.inventory(), enabled: !!status, retry: false })
   const days = inventory.data?.days ?? []
   const current = days.find(day => day.id === status?.current)
   const prototype = days.find(day => day.id === 'bear:2025-03-11')
-  const busy = !!requested || !!status?.loading
+  // A stale health reply cannot report a live job, so it must not hold the UI busy.
+  const busy = !!starting || (!health.error && (!!pending || !!status?.loading))
+  const job: Job | undefined = busy
+    ? { label: status?.loading?.split(':')[1] ?? pending?.operation.day.date ?? 'day', stage: status?.progress ?? 'Opening',
+        cancelDisabled: !status?.loading || status?.progress === 'Cancelling' }
+    : undefined
+  const sidecar = health.error ? 'Offline' : status ? 'Online' : 'Starting'
   useEffect(() => {
-    if (!requested || requested === 'starting' || !status || status.loading || health.error) return
-    setRequested('')
-    if (status.current === requested && !status.error) {
-      const { links, inspect, tab, bookmarks } = store.load(requested) ?? defaults
-      usePlayback.setState({ error: undefined, frame: undefined, links, inspect, tab, bookmarks })
-      useLibrary.setState(state => opened(state, requested))
+    const error = health.error ?? inventory.error
+    if (error && retry.state === 'idle') usePlayback.setState({ retry: failed({ kind: 'refresh' }, error) })
+    if (!error && retry.state === 'failed' && retry.operation.kind === 'refresh') usePlayback.setState({ retry: idle })
+  }, [health.error, inventory.error, retry])
+  useEffect(() => {
+    // Keep the request across outages. Only a healthy, terminal reply can settle it.
+    if (!pending || pending.request !== requests.current || health.error || !status || status.loading) return
+    const { operation } = pending
+    const id = operation.day.id
+    setPending(undefined)
+    ++operations.current
+    if (status.current === id && !status.error) {
+      const { links, inspect, tab, bookmarks } = store.load(id) ?? defaults
+      usePlayback.setState({ retry: idle, error: undefined, frame: undefined, links, inspect, tab, bookmarks })
+      useLibrary.setState(state => opened(state, id))
       setWorkspace(true)
-    } else setMessage(status.error || 'Load cancelled')
-  }, [requested, status, health.error])
+    } else if (!status.error || status.error === 'Load cancelled') {
+      setMessage('Load cancelled')
+      usePlayback.setState({ retry: idle })
+    } else {
+      usePlayback.setState({ retry: failed(operation, status.error) })
+    }
+  }, [pending, status, health.error])
 
-  async function open(day: Day) {
+  async function open(operation: Extract<Operation, { kind: 'load' }>, request: number) {
+    const { day, cursor } = operation
     drawer.current?.close()
     setMessage('')
+    setPending(undefined)
+    usePlayback.setState({ retry: idle })
     if (workspace && day.id === current?.id) return
     if (workspace) save()
-    setWorkspace(false)
-    if (!day.replay || !inventory.data?.model) {
-      setMessage(`${day.date} · ${!day.replay ? 'Depth, tick replay and Inspector unavailable' : 'Frozen model unavailable'}`)
-      return
-    }
+    setStarting(request)
     try {
-      setRequested('starting')
+      const coverage = !day.replay || !inventory.data?.model ? await inventory.refetch({ throwOnError: true }) : inventory
+      if (!coverage.data?.days.find(item => item.id === day.id)?.replay) {
+        throw Error(`${day.date} · Depth, tick replay and Inspector unavailable`)
+      }
+      if (!coverage.data.model) throw Error(`${day.date} · Frozen model unavailable`)
       await controls.pending
-      await window.replay.load({ day: day.id, cursor: store.load(day.id)?.cursor })
+      if (request !== requests.current) return
+      await window.replay.load({ day: day.id, cursor })
       await health.refetch()
-      setRequested(day.id)
-    } catch (error) {
-      setRequested('')
-      setMessage(String(error))
+      if (request === requests.current) setPending({ operation, request })
+    } finally {
+      setStarting(current => current === request ? undefined : current)
     }
   }
 
-  const browser = <Browser days={days} current={status?.current} open={open} busy={busy} />
+  async function perform(operation: Operation, request: number) {
+    if (operation.kind === 'load') return open(operation, request)
+    if (operation.kind === 'refresh') {
+      const [healthState, inventoryState] = await Promise.all([health.refetch(), inventory.refetch()])
+      if (healthState.error) throw healthState.error
+      if (inventoryState.error) throw inventoryState.error
+      return
+    }
+    if (operation.kind === 'cancel') {
+      await window.replay.cancel()
+      await health.refetch()
+      return
+    }
+    if (operation.kind === 'copy') {
+      return copyLink(operation.day.dataset, operation.day.date, operation.ns)
+    }
+    if (operation.kind === 'screenshot') {
+      // Two frames settle the next paint, so capturePage reads the current replay view.
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      await window.replay.screenshot(screenshotName(operation.day, operation.ns))
+      return
+    }
+    if (!operation.target) throw Error('Nothing is selected to export')
+    await window.replay.save(exportName(operation.day, operation.target.kind, operation.format, operation.ns),
+      operation.format === 'json' ? exportJson(operation.day, operation.target, operation.ns) : exportCsv(operation.day, operation.target, operation.ns))
+  }
+
+  async function attempt(operation: Operation) {
+    const token = ++operations.current
+    const request = operation.kind === 'load' ? ++requests.current : requests.current
+    try {
+      await perform(operation, request)
+      // A newer operation or day owns the retry state now, so ignore this completion.
+      if (token !== operations.current) return false
+      usePlayback.setState({ retry: idle })
+      return true
+    } catch (error) {
+      if (operation.kind === 'load' ? request === requests.current : token === operations.current) {
+        if (operation.kind === 'load') ++operations.current
+        usePlayback.setState({ retry: failed(operation, error) })
+      }
+      return false
+    }
+  }
+
+  // The stored failure is the only operation a retry may run, and the store
+  // update is synchronous, so a second click cannot start it twice.
+  function retryNow() {
+    void retryOnce(usePlayback, operation => {
+      if (operation.kind === 'export' && !operation.target) {
+        const selection = usePlayback.getState().frame?.selection
+        if (selection) return attempt({ ...operation, ns: selection.ns, target: selected(selection) })
+      }
+      return attempt(operation)
+    })
+  }
+
+  const openDay = (day: Day) => { void attempt({ kind: 'load', day, cursor: store.load(day.id)?.cursor }) }
+  const browser = <Browser days={days} current={status?.current} open={openDay} busy={busy} />
   if (workspace && current) return <>
-    <Workspace day={current} home={() => { save(); setWorkspace(false) }} browse={() => drawer.current?.showModal()} />
+    <Workspace key={current.id} day={current} model={inventory.data?.model ?? null} sidecar={sidecar} job={job}
+      run={attempt} retryNow={retryNow}
+      home={() => { save(); setWorkspace(false) }} browse={() => drawer.current?.showModal()} />
     <dialog ref={drawer}>
       <button className="self-end" onClick={() => drawer.current?.close()}>Close</button>
       {browser}
@@ -313,13 +416,16 @@ function App() {
       <span>Frozen model <code className="tag">{inventory.data?.model ? `Verified · ${inventory.data.model}` : inventory.isError || inventory.data ? 'Unavailable' : 'Checking'}</code></span>
     </header>
     <div className="flex items-center gap-4">
-      <button disabled={!prototype || busy} onClick={() => prototype && open(prototype)}>Open prototype · 2025-03-11</button>
+      <button disabled={!prototype || busy} onClick={() => prototype && openDay(prototype)}>Open prototype · 2025-03-11</button>
       {current && <button disabled={busy} onClick={() => setWorkspace(true)}>Return to {current.date}</button>}
-      {busy && <><span role="status" className="bid">{status?.loading?.split(':')[1]} · {status?.progress ?? 'Opening'}</span>
-        <button disabled={!status?.loading || status.progress === 'Cancelling'} onClick={() => window.replay.cancel().catch(error => setMessage(String(error)))}>Cancel</button></>}
-      <span className="gold" role="alert">{health.error?.message || inventory.error?.message || message}</span>
+      {job && <><span role="status" className="bid">{job.label} · {job.stage}</span>
+        <button aria-label="Cancel load" disabled={job.cancelDisabled} onClick={() => attempt({ kind: 'cancel' })}>Cancel</button></>}
+      {retry.state === 'failed' && <><span className="ask" role="alert">{retry.message}</span>
+        <button onClick={retryNow}>Retry</button></>}
+      {retry.state === 'running' && <span className="bid" role="status">Retrying…</span>}
+      {message && <span className="gold" role="alert">{message}</span>}
     </div>
-    {inventory.data && <History days={days} open={open} busy={busy}/>}
+    {inventory.data && <History days={days} open={openDay} busy={busy}/>}
     {inventory.data ? browser : <span className="muted">Reading coverage…</span>}
   </div>
 }

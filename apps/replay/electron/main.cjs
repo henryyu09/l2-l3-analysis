@@ -1,6 +1,7 @@
-const { app, BrowserWindow, ipcMain, dialog } = require('electron')
+const { app, BrowserWindow, clipboard, ipcMain, dialog } = require('electron')
 const { randomBytes } = require('node:crypto')
 const { spawn } = require('node:child_process')
+const { writeFile } = require('node:fs/promises')
 const { createInterface } = require('node:readline')
 const path = require('node:path')
 const { setTimeout: sleep } = require('node:timers/promises')
@@ -17,6 +18,26 @@ function fail(message) {
   if (stopping) return
   dialog.showErrorBox('Replay stopped', String(message))
   app.quit()
+}
+
+// Only the app window main frame may invoke a handler.
+function trustedFrame(event) {
+  return !!win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame
+}
+
+function trusted(event) {
+  if (!trustedFrame(event)) throw new Error('Untrusted IPC sender')
+}
+
+const dayId = /^[a-z0-9_-]+:\d{4}-\d{2}-\d{2}$/
+const actions = ['play', 'event', 'spawn', 'speed', 'seek', 'reveal', 'session', 'select', 'display']
+
+// Validate a name before any dialog, capture or write uses it.
+function checkedName(name, extensions) {
+  if (typeof name !== 'string' || !name || path.basename(name) !== name) throw new Error('Invalid file name')
+  if (!extensions.includes(path.extname(name).slice(1))) throw new Error('Invalid file extension')
+  return name
 }
 
 async function start() {
@@ -40,28 +61,67 @@ async function start() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  ipcMain.handle('status', async () => {
+  ipcMain.handle('status', async event => {
+    trusted(event)
     for (let i = 0; !base && i < 120 && !stopping; i++) await sleep(250)
     if (!base) throw new Error('Sidecar startup timed out')
     const response = await request('/health', { signal: AbortSignal.timeout(5000) })
     return { ...await response.json(), version: app.getVersion() }
   })
-  ipcMain.handle('inventory', async () => (await request('/inventory')).json())
-  ipcMain.handle('load', async (_, day) => {
-    const response = await request('/load', { method: 'POST', body: JSON.stringify(day) })
+  ipcMain.handle('inventory', async event => {
+    trusted(event)
+    return (await request('/inventory')).json()
+  })
+  ipcMain.handle('load', async (event, request_) => {
+    trusted(event)
+    if (!request_ || typeof request_.day !== 'string' || !dayId.test(request_.day)) throw new Error('Invalid day request')
+    if (request_.cursor !== undefined && (typeof request_.cursor !== 'object' || request_.cursor === null)) {
+      throw new Error('Invalid cursor')
+    }
+    const { day, cursor } = request_
+    const response = await request('/load', { method: 'POST', body: JSON.stringify({ day, cursor }) })
     if (!response.ok) throw new Error('Cannot start replay load')
   })
-  ipcMain.handle('cancel', async () => {
+  ipcMain.handle('cancel', async event => {
+    trusted(event)
     const response = await request('/cancel', { method: 'POST' })
     if (!response.ok) throw new Error('Cannot cancel replay load')
   })
-  ipcMain.handle('control', async (_, action, value) => {
+  ipcMain.handle('control', async (event, action, value) => {
+    trusted(event)
+    if (!actions.includes(action)) throw new Error('Invalid control action')
     const result = await request('/control', { method: 'POST', body: JSON.stringify({ action, value }) })
     if (!result.ok) throw new Error(`Command failed: ${result.status}`)
     return result.json()
   })
-  ipcMain.on('unsubscribe', () => stream?.abort())
-  ipcMain.on('subscribe', () => {
+  ipcMain.handle('save', async (event, name, content) => {
+    trusted(event)
+    if (typeof content !== 'string') throw new Error('Invalid export contents')
+    const file = checkedName(name, ['json', 'csv'])
+    const target = await chooseFile(file, file.endsWith('.json') ? 'JSON' : 'CSV')
+    if (!target) return false
+    await writeFile(target, content)
+    return true
+  })
+  ipcMain.handle('screenshot', async (event, name) => {
+    trusted(event)
+    const file = checkedName(name, ['png'])
+    // Capture before the dialog opens, so the current replay view is saved.
+    const image = await win.webContents.capturePage()
+    const target = await chooseFile(file, 'PNG')
+    if (!target) return false
+    await writeFile(target, image.toPNG())
+    return true
+  })
+  ipcMain.handle('copy', (event, text) => {
+    trusted(event)
+    if (typeof text !== 'string') throw new Error('Invalid clipboard text')
+    clipboard.writeText(text)
+    return true
+  })
+  ipcMain.on('unsubscribe', event => { if (trustedFrame(event)) stream?.abort() })
+  ipcMain.on('subscribe', event => {
+    if (!trustedFrame(event)) return
     stream?.abort()
     stream = new AbortController()
     const { signal } = stream
@@ -69,6 +129,14 @@ async function start() {
   })
   if (process.env.REPLAY_DEV === '1') await win.loadURL('http://127.0.0.1:5173')
   else await win.loadFile(path.join(__dirname, '../dist/index.html'))
+}
+
+async function chooseFile(file, label) {
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(app.getPath('documents'), file),
+    filters: [{ name: label, extensions: [path.extname(file).slice(1)] }],
+  })
+  return canceled ? undefined : filePath
 }
 
 async function forward(signal) {

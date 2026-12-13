@@ -6,7 +6,7 @@
 }
 :root { color-scheme: dark; font: 13px -apple-system, system-ui, sans-serif; background: #0a0e14; color: #dae5f5; font-variant-numeric: tabular-nums; }
 body { margin: 0; user-select: none; overflow: hidden; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 18%) minmax(285px, 22%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 86px; height: 100vh; padding: 6px 10px; gap: 7px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 18%) minmax(285px, 22%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 26px 86px; height: 100vh; padding: 6px 10px; gap: 7px; }
 main.expanded { grid-template-columns: minmax(0,1fr) max(190px,15%) max(280px,21%) max(252px,18%); }
 .inspector { grid-area: 2 / 4 / 5 / 5; overflow-y: auto; }
 .inspector .tabs, .filters { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px; }
@@ -42,6 +42,24 @@ main tbody tr:nth-child(odd) { background: #151e2b; }
   main.expanded .prints :is(td, th) { padding-inline: 2px; }
 }
 header, footer { grid-column: 1 / -1; padding: 0 6px; }
+footer { grid-row: 6; }
+.status { grid-row: 5; grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
+.status .info { display: flex; align-items: center; gap: 12px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.status .info > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.status .info > .keep, .status .info > button { flex: none; }
+.status .info > .job { max-width: 260px; }
+.status .info > .error { max-width: 320px; }
+.status .actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.status button { height: 22px; padding: 0 9px; font-size: 12px; border-radius: 4px; }
+.status .muted { font-size: 12px; }
+@media (max-width: 1280px) { .status .optional { display: none; } }
+@media (max-width: 1180px) { .status .compact { display: none; } }
+@media (max-width: 1220px) {
+  .status, .status .info { gap: 8px; }
+  .status .actions { gap: 5px; }
+  .status button { padding: 0 6px; }
+  .status .actions .muted { display: none; }
+}
 h1 { font-size: 19px; font-weight: 700; letter-spacing: .04em; }
 section { @apply bg-panel border border-line rounded-md flex flex-col min-w-0 min-h-0 overflow-hidden; }
 h2 { @apply flex items-center gap-4 px-4 border-b border-line shrink-0; height: 34px; font-weight: 600; }
@@ -82,6 +100,10 @@ dialog.popup { margin: auto; width: 460px; height: fit-content; max-height: 80vh
 .popup form { display: grid; gap: 12px; }
 .popup input { background: #151e2b; border: 1px solid #37475d; border-radius: 5px; padding: 10px; cursor: text; }
 .popup .mark { flex: 1; text-align: left; padding: 7px 10px; height: auto; overflow-wrap: anywhere; }
+.help dl { display: grid; gap: 8px; margin: 0; }
+.help dl div { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #253041; padding-bottom: 8px; }
+.help dt { color: #95a5bd; }
+.help kbd { font: 12px ui-monospace, Menlo, monospace; background: #192331; border: 1px solid #37475d; border-radius: 4px; padding: 3px 8px; }
 @media(max-width: 1220px) {
   .transport { gap: 6px; font-size: 12px; }
   .pair button { padding: 0 6px; }

@@ -5,6 +5,9 @@ contextBridge.exposeInMainWorld('replay', {
   load: day => ipcRenderer.invoke('load', day),
   cancel: () => ipcRenderer.invoke('cancel'),
   control: (action, value) => ipcRenderer.invoke('control', action, value),
+  screenshot: name => ipcRenderer.invoke('screenshot', name),
+  save: (name, content) => ipcRenderer.invoke('save', name, content),
+  copy: text => ipcRenderer.invoke('copy', text),
   subscribe: callback => {
     const listener = (_, json) => callback(json)
     ipcRenderer.on('frame', listener)

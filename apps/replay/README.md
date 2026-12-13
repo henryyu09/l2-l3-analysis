@@ -83,6 +83,45 @@ It writes only local replay caches to `.cache/`.
 Delete that directory with the app closed to rebuild predictions and FIFO checkpoints after code changes.
 Cache keys include source file sizes and modification times, and prediction keys also include the manifest digest.
 
+## Status, help and export
+
+The workspace shows a status strip above the transport.
+It reports play or pause, the speed, the exact UTC cursor with all nine fractional digits, the loaded day, the frozen model tag, sidecar health and any active load with its stage.
+The strip stays visible during playback.
+Sidecar health refreshes every five seconds, including during playback.
+At narrow widths the strip hides the day, model and speed fields before it shortens the job and error text, so Cancel, Retry and the export actions stay visible.
+It announces load stage changes and failures to screen readers, but not clock ticks.
+**Cancel** on Home or in the strip stops the load at the next stage or FIFO chunk boundary.
+The app settles when the load ends, including a cancelled load.
+If the sidecar stops answering during a load, the app checks the request again when the connection returns.
+Select **Retry** to check immediately.
+A failed load, export, screenshot or copy shows its error with a **Retry** action that runs the same operation again.
+A retry uses the original cursor and selection when available.
+For an unavailable day, **Retry** checks current coverage before it tries to load the saved cursor.
+The error clears when the operation succeeds.
+A failed sidecar check or coverage read shows its error with a **Retry** action that refreshes both.
+Selecting a day inside the workspace keeps the current replay visible until the new load succeeds.
+
+**Help** and the `?` key open the shortcut list.
+The list and the key handler read the same table, so they cannot drift.
+
+**Screenshot** saves a PNG of the current window.
+It captures the view after the next paint settles.
+
+**Copy link** copies a timestamp link such as `esreplay://bear:2025-03-11?ns=1741699200123456789`.
+The link holds the dataset, the trading date and the exact cursor time in nanoseconds.
+A link is rejected unless the date is a real calendar date.
+The app uses the Electron clipboard and falls back to the browser clipboard.
+
+**JSON** and **CSV** export the selected spawn or event.
+The save dialog default name includes the dataset, the date, the exact cursor time and the selection kind.
+The name keeps all nine fractional digits, so cursors one nanosecond apart never collide.
+The JSON file uses a fixed key order and two-space indentation, so the same selection produces the same bytes.
+The CSV file has one header row and one data row, quotes fields with commas or quotes, and writes the raw and calibrated probability arrays as JSON lists.
+A string field that starts with =, +, - or @ is marked as text, so a spreadsheet does not run it as a formula.
+An export with no selected spawn or event shows an error and writes no file.
+Select a spawn or event and use **Retry** to export it at the new cursor.
+
 ## Transport and navigation
 
 - Drag the scrubber and release to seek.
@@ -101,6 +140,7 @@ Cache keys include source file sizes and modification times, and prediction keys
   **Left / Right** pause and step one MBO row, including rows with the same timestamp.
   **Shift + Left / Right** pause and step to the previous or next decision's first `F_LAST` row.
   **Home / End** seek to the active bounds.
+  **?** opens Help.
   Shortcuts do not apply in text fields or dialogs.
 - Choose 0.1×, 0.25×, 0.5×, 1×, 2×, 5×, 10× or **Max**.
   Max processes consecutive batches of 256 rows for 80% of each 30 fps frame period and reserves the rest for frame delivery.
@@ -317,6 +357,7 @@ Each view ends at the playhead and uses a bounded window.
 
 Electron starts a Python HTTP server on an OS-assigned loopback port.
 The main process owns the per-launch header secret and forwards commands and SSE frames through a sandboxed preload bridge.
+It accepts a command only from the app window main frame and validates a file name before any dialog or capture.
 One clock drives the panels in a CSS grid.
 The stream targets 30 frames per second and sends bounded snapshots rather than an unbounded tape.
 The renderer keeps one frame ahead during play and coalesces draws on animation frames.

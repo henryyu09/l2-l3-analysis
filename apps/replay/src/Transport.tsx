@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { bookmarkTargets, clamp, parseTime, type Bookmark } from './navigation'
 import { clock, scrubPreviewMs, type TransportFrame } from './plots'
 import { speeds, bookmarkLimit } from './workspace'
+import { command } from './shortcuts'
 
 export type Action = 'play' | 'event' | 'spawn' | 'speed' | 'seek' | 'reveal' | 'session'
 
 type Props = {
   frame: TransportFrame; bookmarks: Bookmark[]; save(bookmarks: Bookmark[]): void
-  control(action: Action, value?: number | boolean | 'max'): void
+  control(action: Action, value?: number | boolean | 'max'): void; onHelp(): void
 }
 
-export function Transport({ frame, bookmarks, save, control }: Props) {
+export function Transport({ frame, bookmarks, save, control, onHelp }: Props) {
   const { playing, speed, time, ms, index, coverage, stream, sessionOnly, largeTrade, jumps } = frame
   const bounds = sessionOnly ? coverage : stream
   const [begin, end] = bounds
@@ -32,18 +33,18 @@ export function Transport({ frame, bookmarks, save, control }: Props) {
     function key(e: KeyboardEvent) {
       if (e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]') ||
         (e.target instanceof HTMLElement && e.target.matches('input:not([type=range]), textarea, select, [contenteditable]'))) return
-      if (e.key === ' ') {
-        if (!e.repeat) control('play', !playing)
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (!e.repeat) control(e.shiftKey ? 'spawn' : 'event', e.key === 'ArrowLeft' ? -1 : 1)
-      } else if (e.key === 'Home' || e.key === 'End') {
-        if (!e.repeat) control('seek', e.key === 'Home' ? begin : end)
-      } else return
+      const next = command(e)
+      if (!next) return
       e.preventDefault()
+      if (e.repeat) return
+      if (next.action === 'play') control('play', !playing)
+      else if (next.action === 'seek') control('seek', next.edge === 'begin' ? begin : end)
+      else if (next.action === 'help') onHelp()
+      else control(next.action, next.step)
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [playing, begin, end, control])
+  }, [playing, begin, end, control, onHelp])
 
   function marker(t: number, key: string, kind: string) {
     if (t < begin || t > end) return null

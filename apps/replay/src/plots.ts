@@ -8,7 +8,7 @@ type Level = [number | null, number, number]
 type Row = [Side, number, number, number, number, string, [number, number, number][], number, number, number | null, number | null]
 export type Target = { event: number; spawn?: number; side?: Side; source?: 'event' }
 export type Links = Record<'wick' | 'ladder' | 'tape' | 'queue' | 'probabilities', boolean>
-type Selection = {
+export type Selection = {
   pinned: boolean
   source: 'spawn' | 'event' | 'time'
   ns: string
