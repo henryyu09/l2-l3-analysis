@@ -1,3 +1,5 @@
+import { volatilityWindows, type VolatilityWindow } from './indicators.ts'
+
 export const intervals = { '100ms': 100, '1s': 1000, '5s': 5000, '15s': 15000, '1m': 60000 }
 export const depths = { 'Top 5': 5, 'Top 10': 10, 'Top 25': 25, 'All': 0 }
 export const queues = ['Bid', 'Ask', 'Both'] as const
@@ -15,6 +17,7 @@ export type Display = {
   volumeBars: boolean; volumeProfile: boolean; valueArea: boolean
   profileRows: number; profileWidth: number
   sessionBands: boolean; regimeBands: boolean
+  vwap: boolean; volatility: boolean; volatilityWindow: VolatilityWindow
 }
 const defaults: Display = {
   interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
@@ -22,6 +25,7 @@ const defaults: Display = {
   volumeBars: true, volumeProfile: false, valueArea: true,
   profileRows: PROFILE_ROWS_DEFAULT, profileWidth: PROFILE_WIDTH_DEFAULT,
   sessionBands: false, regimeBands: false,
+  vwap: false, volatility: false, volatilityWindow: '20 bars',
 }
 export const presets: Record<string, Display> = {
   Default: defaults,
@@ -43,6 +47,10 @@ function toggle(value: unknown, fallback: boolean) {
   return typeof value === 'boolean' ? value : fallback
 }
 
+function windowOf(value: unknown, fallback: VolatilityWindow) {
+  return typeof value === 'string' && value in volatilityWindows ? value as VolatilityWindow : fallback
+}
+
 export function loadDisplay(key: string, storage = () => window.localStorage): Display {
   try {
     const d = JSON.parse(storage().getItem(key) ?? 'null')
@@ -54,7 +62,9 @@ export function loadDisplay(key: string, storage = () => window.localStorage): D
       return { ...d, volumeBars: toggle(d.volumeBars, defaults.volumeBars),
         volumeProfile: toggle(d.volumeProfile, defaults.volumeProfile), valueArea: toggle(d.valueArea, defaults.valueArea),
         profileRows: clampProfileRows(d.profileRows), profileWidth: clampProfileWidth(d.profileWidth),
-        sessionBands: toggle(d.sessionBands, defaults.sessionBands), regimeBands: toggle(d.regimeBands, defaults.regimeBands) }
+        sessionBands: toggle(d.sessionBands, defaults.sessionBands), regimeBands: toggle(d.regimeBands, defaults.regimeBands),
+        vwap: toggle(d.vwap, defaults.vwap), volatility: toggle(d.volatility, defaults.volatility),
+        volatilityWindow: windowOf(d.volatilityWindow, defaults.volatilityWindow) }
   } catch { /* Invalid JSON or unavailable storage. */ }
   return defaults
 }

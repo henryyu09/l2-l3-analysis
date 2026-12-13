@@ -2,7 +2,7 @@ import numpy as np
 
 from apps.replay.day import STRIDE, checkpoint_rows, event, restore
 from apps.replay.inventory import NS
-from apps.replay.sidecar import Bars, outcome
+from apps.replay.sidecar import Bars, outcome, print_archive
 from qsim.l3_recon import ActiveLabel, Book
 
 START = 1741644000 * NS
@@ -44,6 +44,18 @@ def test_checkpoint_seek_matches_linear_book_including_priority():
             resumed.apply(message)
     assert resumed.snapshot() == linear.snapshot()
     assert [o.order_id for o in resumed.bids[100]] == [2, 1]
+
+
+def test_print_archive_packs_session_offsets_in_execution_order():
+    # The overlay fetch carries milliseconds from the open, tick quarters, size
+    # and the nanoseconds inside that millisecond, so a sample at one exact
+    # instant cannot read a print from later in it and the renderer still
+    # applies its own playhead without the tape.
+    archive = print_archive(np.array([START + 507, START + 5_000_507]), np.array([8000, 8004]),
+                            np.array([3, 5]), START)
+    assert len(archive) == 32
+    assert np.frombuffer(archive, dtype='<i4').reshape(-1, 4).tolist() == [[0, 8000, 3, 507],
+                                                                          [5, 8004, 5, 507]]
 
 
 def test_bar_boundaries_use_integer_ns_at_every_interval():

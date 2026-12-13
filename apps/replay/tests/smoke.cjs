@@ -6,10 +6,16 @@ app.setPath('userData', dir)
 const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay: true }
 const frame = {
   day, selection: { ns: '1741699200123456789', source: 'time' },
-  index: 1, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
+  index: 1, prints: 3, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
   stream: [0, 2], coverage: [0, 2], bid: [], ask: [], queue: [], tape: [], bars: [],
   curves: { BID: [], ASK: [] }, interval: 1000, depth: 10, markers: [],
 }
+const close = Date.UTC(2025, 2, 11, 21)
+// Three prints over the two minutes before the close: (ms from the open, price
+// in tick quarters, size, nanoseconds inside that millisecond). Their VWAP sits
+// well below the candle range, so the price scale has to fit the overlay for the
+// line to land inside the pane.
+const prints = new Int32Array([0, 300, 1, 0, 60000, 304, 2, 0, 119000, 300, 1, 0])
 const commands = []
 let current = null, copied, saved, inventoryReads = 0
 dialog.showSaveDialog = async (_, options) => { saved = options.defaultPath; return { canceled: true } }
@@ -21,6 +27,9 @@ global.fetch = async (url, options) => {
     case '/health': return Response.json({ current })
     case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }], model: 'test' })
     case '/load': current = day.id; return Response.json({})
+    case '/prints': return new Response(prints.buffer, { headers: {
+      'X-Replay-Day': day.id, 'X-Replay-Start': String(close - 120000),
+    } })
     case '/control': commands.push(JSON.parse(options.body)); return Response.json(1)
     case '/frames': return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`))
@@ -77,7 +86,6 @@ app.once('browser-window-created', (_, win) => {
       assert.match(saved, /123456790-event\.csv$/)
       win.webContents.setBackgroundThrottling(false)
       await run(() => document.querySelector('[aria-label="Session bands"]').click())
-      const close = Date.UTC(2025, 2, 11, 21)
       const bars = [4, 3, 2, 1].map(s => [close / 1000 - s, 100, 101, 99, 101, 1, 1])
       async function closeVisible(ms) {
         win.webContents.send('frame', JSON.stringify({ ...frame, bars, ms, time: 82800 + (ms - close) / 1000 }))
@@ -93,6 +101,36 @@ app.once('browser-window-created', (_, win) => {
       assert.equal(await closeVisible(close - 500), false)
       assert.equal(await closeVisible(close), true, 'Close after the last trade must be visible')
       assert.equal(await closeVisible(close - 1000), false)
+      // Gold pixels only: a green or blue dominant pixel is other ink and the
+      // dark tag backdrop passes neither test, so a hit is the VWAP line or its
+      // label. The canvas is split, because the tag sits at the right end.
+      await run(() => {
+        window.vwapInk = async () => {
+          for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+          const canvas = document.getElementById('indicators')
+          const { data, width } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+          let line = 0, right = -1
+          for (let i = 0; i < data.length; i += 4) {
+            const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]]
+            if (a < 90 || r < 120 || g < 90 || r < b || g < b) continue
+            const x = (i / 4) % width
+            if (x < width / 2) line++
+            if (x > right) right = x
+          }
+          return { line, right }
+        }
+        document.querySelector('[aria-label="VWAP"]').click()
+      })
+      let ink = { line: 0, right: -1 }
+      for (let i = 0; i < 150 && !ink.line; i++) ink = await run(() => window.vwapInk())
+      assert.ok(ink.line > 0, 'VWAP line missing away from its tag')
+      // Two seconds before the close the playhead has passed one bar less, so
+      // the causal line ends one bar further left.
+      await closeVisible(close - 2000)
+      const back = await run(() => window.vwapInk())
+      assert.ok(back.line > 0 && back.right >= 0, 'VWAP line missing after backward seek')
+      // Four equal slots put the third and fourth centers at 5/8 and 7/8.
+      assert.ok(Math.abs(back.right - ink.right * 5 / 7) < 5, `VWAP endpoint after seek: ${back.right} from ${ink.right}`)
       console.log('Replay smoke passed')
     } catch (error) { console.error(error) }
     finally { app.quit() }

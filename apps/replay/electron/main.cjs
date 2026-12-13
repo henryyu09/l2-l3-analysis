@@ -82,6 +82,15 @@ async function start() {
     const response = await request('/load', { method: 'POST', body: JSON.stringify({ day, cursor }) })
     if (!response.ok) throw new Error('Cannot start replay load')
   })
+  ipcMain.handle('prints', async event => {
+    trusted(event)
+    const response = await request('/prints')
+    if (!response.ok) throw new Error('Cannot read the session prints')
+    const day = response.headers.get('X-Replay-Day')
+    const open = Number(response.headers.get('X-Replay-Start'))
+    if (!day || !Number.isSafeInteger(open)) throw new Error('Invalid session prints')
+    return { day, open, data: await response.arrayBuffer() }
+  })
   ipcMain.handle('cancel', async event => {
     trusted(event)
     const response = await request('/cancel', { method: 'POST' })

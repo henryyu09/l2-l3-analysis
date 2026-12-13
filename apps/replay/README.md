@@ -218,6 +218,9 @@ Missing decisions, predictions and regime assignments appear as unavailable, not
   In Both mode, solid lines and the chart's numeric values are calibrated, and dashed lines are raw.
 - **Session bands** and **Regime bands** add the two context layers described under Session and regime bands.
   Both start off and each preset resets them to off.
+- **VWAP** and **Realized volatility** add the two causal overlays described under Causal indicators.
+  Both start off and each preset resets them to off.
+  The window control next to the volatility toggle selects how many bars the deviation uses.
 
 Choose a display preset in the header:
 
@@ -351,6 +354,50 @@ A boundary after the playhead is not drawn, so scrubbing reveals the context in 
 Changing the wick interval or resizing the panel keeps the layers aligned with the bars.
 A saved toggle that is not a boolean falls back to off for that layer only.
 
+## Causal indicators
+
+The wick chart offers two optional overlays that use only the prints at or before the playhead.
+No value therefore includes a trade that the user has not reached.
+Each overlay has its own labelled checkbox in the display controls, both default to off and both repaint without a day reload.
+Both toggles save with the other display controls for the dataset and day, and each preset resets them to off.
+
+The VWAP line uses every traded print from the session open to the playhead and weights each print by traded size.
+A sample at a bar uses the prints at or before that bar start, and the line ends on the playhead itself.
+The right end of the line shows the current value in points.
+An empty prefix or a prefix with no traded size reports no value, so the line shows no point instead of a flat zero.
+The price scale fits the visible line while the overlay is on, so a cumulative VWAP that leaves the candle range stays inside the pane.
+
+The realized volatility strip sits above the volume bars with its own scale and one hairline baseline at zero, so its value never reads as a price.
+The value is the population standard deviation of the log returns of consecutive bar closes in the selected window, in ticks.
+The window is 5, 10, 20 or 60 bars of the selected wick interval, chosen in the display controls next to the toggle.
+The window counts bars, so the same setting measures the same number of bars at every interval, and a change of interval or window recomputes the strip.
+A window of N closes contains at most N - 1 returns.
+Completed bars enter the strip at their closing boundaries.
+The cursor uses the last processed price for the partial bar.
+The sidecar supplies up to 59 earlier closes to keep the first visible window complete.
+A sample needs at least two returns, so a window that holds fewer closes reports no value and the strip breaks.
+The value is never annualized, and the only scaling is the tick price at the cursor.
+The strip label reads RV followed by the window in bars and the current value in ticks, or a dash while the window holds fewer than two returns.
+
+Both lines sample the latest 150 traded intervals, as the candles do, and both clip to the visible bars.
+Neither line draws a sample after the playhead.
+The lines draw over the candles and under the volume profile.
+The chart domain reaches the playhead while either overlay is on, so the VWAP line ends exactly at the cursor.
+A backward seek moves the clock and both lines back with it.
+
+The renderer asks the sidecar for one archive of prints per loaded day, and only when an overlay is first turned on.
+The archive holds int32 quads in execution order: milliseconds from the session open, price in tick quarters, traded size and the nanoseconds inside that millisecond.
+The sidecar packs it once per load, so no frame carries the tape.
+Every frame carries the count of prints it has processed, and that count caps both lines, so a print in the playhead's own millisecond counts only once the replay reaches it.
+Historical VWAP samples use the exact bar start.
+At the playhead, the cursor replaces any sample in the same millisecond.
+The VWAP sums accumulate while the clock moves forward and rebuild from the nearest checkpoint when it moves back.
+The renderer reuses visible historical VWAP readings and one cursor reading by print count.
+It saves the sums every 2048 prints.
+A backward lookup replays at most 2047 prints from a checkpoint.
+A seek can require several lookups and forward scans for newly visible samples.
+A failed archive request keeps the toggles that asked for it, and the next change of either toggle asks again without a reload of the day.
+
 ## Tape views
 
 Each view ends at the playhead and uses a bounded window.
@@ -388,6 +435,7 @@ The main process owns the per-launch header secret and forwards commands and SSE
 It accepts a command only from the app window main frame and validates a file name before any dialog or capture.
 One clock drives the panels in a CSS grid.
 The stream targets 30 frames per second and sends bounded snapshots rather than an unbounded tape.
+The one larger transfer is the indicator archive, which the renderer fetches once for the loaded day and only while an overlay is on.
 The renderer keeps one frame ahead during play and coalesces draws on animation frames.
 At high speeds, intermediate events may pass between draws, but the book still processes every intervening event.
 Step through individual events for inspection.

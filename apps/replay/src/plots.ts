@@ -1,12 +1,15 @@
 import { regimeSpans, sessionMarks, type Change, type View } from './bands.ts'
 import { clampProfileWidth, type Display } from './display.ts'
-import { CandlestickSeries, ColorType, createChart, type Logical, type UTCTimestamp } from 'lightweight-charts'
+import { volatilityWindows, type Bars, type Indicators, type Sample } from './indicators.ts'
+import { CandlestickSeries, ColorType, createChart, type AutoscaleInfo, type Logical, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
 // Session and regime bands stay quiet: low alpha fills, one hairline per edge.
 const regimeFill: Record<string, string> = { high: '#3023331a', mid: '#342f211a', low: '#2039311a' }
 const fallbackFill = '#8a9bb214', spanEdge = '#8a9bb266'
 const boundaryInk = { Open: '#41dac180', Settlement: '#eab86680', Close: '#ff807e80' } as const
+// The indicator layers keep one colour each, apart from the candle and band inks.
+const vwapInk = '#eab866', volatilityInk = '#a9baff'
 const sides = ['BID', 'ASK'] as const
 export type Side = typeof sides[number]
 type Level = [number | null, number, number]
@@ -34,13 +37,13 @@ export type Profile = {
   poc: number | null; vaLow: number | null; vaHigh: number | null; total: number
 }
 export type Frame = TransportFrame & {
-  version: number; reveal: boolean
+  version: number; reveal: boolean; prints: number
   selection: Selection; firstEvent: number
   day: { dataset: string; symbol: string; date: string; begin: string; end: string; spawns: number; fills: number; toxic: number }
   regime: string | null; bid: Level[]; ask: Level[]; queue: Row[]
   tape: [number, string, number, number, number, number][]; bars: [UTCTimestamp, number, number, number, number, number, number][]
   curves: Record<Side, [number, number, number, number, number, number, number][]>
-  interval: number; depth: number; markers: [UTCTimestamp, boolean][]
+  interval: number; warmup: number[]; depth: number; markers: [UTCTimestamp, boolean][]
   regimeChanges: Change[]
   profile?: Profile
 }
@@ -297,8 +300,19 @@ export function plots(select: (second: number) => void) {
     timeScale: { timeVisible: true, secondsVisible: true, borderVisible: false },
     rightPriceScale: { borderVisible: false },
   })
+  // A trending session can hold a cumulative VWAP outside the candle range, so
+  // the price scale fits the visible overlay while its toggle is on.
+  let vwapRange: { minValue: number; maxValue: number } | undefined
   const candles = chart.addSeries(CandlestickSeries, { upColor: bid, downColor: ask,
-    wickUpColor: bid, wickDownColor: ask, borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .25 } })
+    wickUpColor: bid, wickDownColor: ask, borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .25 },
+    autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => {
+        const info = base()
+      if (!info?.priceRange || !vwapRange) return info
+      return { ...info, priceRange: {
+        minValue: Math.min(info.priceRange.minValue, vwapRange.minValue),
+        maxValue: Math.max(info.priceRange.maxValue, vwapRange.maxValue),
+      } }
+    } })
   function drawMarkers(f: Frame) {
     const { c, w, text } = surface('markers')
     const scale = chart.timeScale()
@@ -404,6 +418,110 @@ export function plots(select: (second: number) => void) {
     c.font = '10px system-ui'
     text(64, top + 7, `Volume \u00b7 ${display.interval}`, muted, 'left')
   }
+  // Causal overlays: VWAP on the price scale and realized volatility in its own
+  // strip above the volume band. The strip keeps a zero baseline, so a
+  // volatility value never reads as a price.
+  let fitted = ''
+  function fitVwap(range: { minValue: number; maxValue: number } | undefined) {
+    const key = range ? `${range.minValue}:${range.maxValue}` : ''
+    if (key === fitted) return
+    fitted = key
+    vwapRange = range
+    // The scale refits on the chart's next paint, so repaint the overlay once
+    // more with the coordinates that fit holds, unless a newer frame takes over.
+    chart.priceScale('right').setAutoScale(true)
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (previous && lastDisplay) drawIndicators(previous, lastDisplay, lastIndicators)
+    }))
+  }
+  function drawIndicators(f: Frame, display: Display, indicators?: Indicators) {
+    if (!document.getElementById('indicators')) return
+    const { c, w, h, text } = surface('indicators')
+    if (!indicators || (!display.vwap && !display.volatility) || !f.bars.length) {
+      fitVwap(undefined)
+      return
+    }
+    const windowBars = volatilityWindows[display.volatilityWindow]
+    const bottom = paneHeight(h)
+    const right = Math.max(0, w - chart.priceScale('right').width())
+    const tailX = chart.timeScale().logicalToCoordinate(f.bars.length as Logical)
+    const tail = tailX == null ? undefined : { at: f.ms / 1000, x: tailX }
+    const bars: Bars = { interval: f.interval, warmup: f.warmup,
+      times: f.bars.map(bar => Math.round(bar[0] * 1000)), closes: f.bars.map(bar => bar[4]) }
+    const trace = indicators.trace(bars, f.ms, f.prints,
+      { vwap: display.vwap, volatility: display.volatility, window: windowBars })
+    const at = (ms: number) => timeToX(f.bars, ms / 1000, tail)
+    // A null value or a missing coordinate breaks the line, so a quiet window
+    // never joins across its own gap.
+    function stroke(samples: Sample[], y: (value: number) => number | null, color: string) {
+      c.strokeStyle = color
+      c.lineWidth = 1.5
+      c.lineJoin = 'round'
+      c.beginPath()
+      let end: { value: number; x: number; y: number } | undefined
+      let open = false
+      for (const sample of samples) {
+        const x = at(sample.at), py = sample.value == null ? null : y(sample.value)
+        if (x == null || py == null || sample.value == null) {
+          open = false
+          continue
+        }
+        if (open) c.lineTo(x, py)
+        else {
+          c.moveTo(x, py)
+          open = true
+        }
+        end = { value: sample.value, x, y: py }
+      }
+      c.stroke()
+      return end
+    }
+    function tag(dot: { value: number; x: number; y: number }, color: string) {
+      const label = dot.value.toFixed(2)
+      const width = c.measureText(label).width
+      const y = Math.min(bottom - 9, Math.max(9, dot.y))
+      c.fillStyle = '#101722d9'
+      c.fillRect(dot.x - width - 10, y - 8, width + 8, 16)
+      text(dot.x - 6, y, label, color)
+    }
+    // Fit the scale to the visible line before drawing, so the line and its tag
+    // land on a coordinate that the price scale actually holds.
+    let low = Infinity, high = -Infinity
+    if (display.vwap) for (const sample of trace.vwap) {
+      if (sample.value == null) continue
+      low = Math.min(low, sample.value)
+      high = Math.max(high, sample.value)
+    }
+    fitVwap(low <= high ? { minValue: low, maxValue: high } : undefined)
+    c.save()
+    c.beginPath()
+    c.rect(0, 0, right, bottom)
+    c.clip()
+    if (display.vwap) {
+      const dot = stroke(trace.vwap, value => candles.priceToCoordinate(value), vwapInk)
+      if (dot) tag(dot, vwapInk)
+    }
+    if (display.volatility) {
+      const pane = bottom * .18, base = bottom - pane, top = base - pane * .8
+      let max = 0
+      for (const sample of trace.volatility) if (sample.value != null && sample.value > max) max = sample.value
+      // The label reads the final sample, so a quiet window cannot leave an
+      // earlier value on screen as if it were current.
+      const current = trace.volatility.at(-1)?.value ?? null
+      c.fillStyle = grid
+      c.fillRect(0, Math.round(base), w, 1)
+      stroke(trace.volatility, value => base - value / (max || 1) * (base - top), volatilityInk)
+      c.font = '10px system-ui'
+      // A window without a deviation shows the same missing marker as the
+      // probability labels, so an old value cannot pass for the current one.
+      const label = `RV ${windowBars} bars · ${current == null ? '-' : `${current.toFixed(2)} ticks`}`
+      const width = c.measureText(label).width
+      c.fillStyle = '#101722d9'
+      c.fillRect(4, top + 1, width + 8, 15)
+      text(8, top + 8, label, muted, 'left')
+    }
+    c.restore()
+  }
   function drawProfile(f: Frame, display: Display) {
     if (!document.getElementById('volumeProfile')) return
     const { c, w, h, text } = surface('volumeProfile')
@@ -440,16 +558,19 @@ export function plots(select: (second: number) => void) {
   }
   let previous: Frame | undefined
   let lastDisplay: Display | undefined
+  let lastIndicators: Indicators | undefined
   let hadTail = false, wickLinked = false
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (!previous || !lastDisplay) return
     if (!document.getElementById('markers')?.hidden) drawMarkers(previous)
     drawBands(previous, lastDisplay)
     drawVolume(previous, lastDisplay)
+    drawIndicators(previous, lastDisplay, lastIndicators)
     drawProfile(previous, lastDisplay)
   })
   return {
-    draw(f: Frame, links: Links, display: Display) {
+    draw(f: Frame, links: Links, display: Display, indicators?: Indicators) {
+      lastIndicators = indicators
       if (previous?.interval !== f.interval) {
         const format = (time: unknown) => clock(Math.round(Number(time)*1000)).slice(0, f.interval === 100 ? 10 : 8)
         chart.applyOptions({ localization: { timeFormatter: format }, timeScale: { tickMarkFormatter: format, tickMarkMaxCharacterLength: f.interval === 100 ? 13 : 10 } })
@@ -459,7 +580,8 @@ export function plots(select: (second: number) => void) {
       const latest = f.bars.at(-1)
       // Reserve one logical slot for the playhead without adding a moving
       // whitespace point to the candle series on every frame.
-      const tail = !!latest && (display.sessionBands || display.regimeBands) && f.ms / 1000 > latest[0]
+      const tail = !!latest && (display.sessionBands || display.regimeBands || display.vwap || display.volatility) &&
+        f.ms / 1000 > latest[0]
       const same = previous?.interval === f.interval && previous.bars.length === f.bars.length &&
         previous.bars.at(-1)?.[0] === latest?.[0]
       if (!same) {
@@ -478,13 +600,15 @@ export function plots(select: (second: number) => void) {
         // keeps the same frame and the display captured here would be stale.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (previous === f && lastDisplay) {
-            drawBands(f, lastDisplay); drawVolume(f, lastDisplay); drawProfile(f, lastDisplay)
+            drawBands(f, lastDisplay); drawVolume(f, lastDisplay); drawIndicators(f, lastDisplay, lastIndicators)
+            drawProfile(f, lastDisplay)
           }
         }))
       }
       if (display.markers) drawMarkers(f)
       drawBands(f, display)
       drawVolume(f, display)
+      drawIndicators(f, display, indicators)
       drawProfile(f, display)
       depth(f, previous?.depth !== f.depth, linked(links, 'ladder', f))
       probabilities(f, display.probability, linked(links, 'probabilities', f))
@@ -495,6 +619,7 @@ export function plots(select: (second: number) => void) {
     remove() {
       previous = undefined
       lastDisplay = undefined
+      lastIndicators = undefined
       chart.remove()
     },
   }

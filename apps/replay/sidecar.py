@@ -66,6 +66,12 @@ class Bars:
         self.high = np.maximum.reduceat(self.px, self.first)
         self.low = np.minimum.reduceat(self.px, self.first)
 
+    def preceding_closes(self, count, visible):
+        # Each preceding close is the print just before the next bar starts.
+        begin = int(self.first.searchsorted(count)) - visible
+        starts = self.first[max(1, begin - 58):begin + 1]
+        return self.px[starts - 1].tolist()
+
     def through(self, count, limit=150):
         if not count:
             return []
@@ -240,6 +246,24 @@ def outcome_markers(bars, interval, spawns, prefix, past, recent):
     return [[bars[i][0], bool(flags[1, i])] for i in np.flatnonzero(flags[0])]
 
 
+def print_archive(timestamps, prices, sizes, start):
+    """Interleaved int32 quads for the causal indicator overlays.
+
+    Each print holds milliseconds from the session open, price in tick quarters,
+    traded size and the nanoseconds inside that millisecond, in execution order.
+    The renderer fetches the archive once and applies its own playhead, so no
+    frame carries the tape, and the nanosecond remainder keeps a sample at one
+    instant from reading a print that the instant has not reached.
+    """
+    offsets = np.asarray(timestamps, dtype=np.int64) - start
+    archive = np.empty((len(offsets), 4), dtype='<i4')
+    archive[:, 0] = offsets // 1_000_000
+    archive[:, 1] = np.asarray(prices, dtype=np.int64)
+    archive[:, 2] = np.asarray(sizes, dtype=np.int64)
+    archive[:, 3] = offsets % 1_000_000
+    return archive.tobytes()
+
+
 class Replay:
     def __init__(self, session, progress, cursor=None):
         self.start, self.end = session.start, session.end
@@ -276,6 +300,7 @@ class Replay:
             raise ValueError('Missing F_LAST boundary')
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
+        self.archive = None
         self.interval, self.depth, self.markers = 1000, 10, False
         self.volume_profile = False
         self.profile_rows = PROFILE_ROWS
@@ -484,6 +509,13 @@ class Replay:
                     spread=row['spread_tq'], bid=row['bid_sz_00'], ask=row['ask_sz_00'], regime=row['regime'],
                     raw=[row['raw_'+k] for k in classes], calibrated=[row[k] for k in classes])
 
+    def print_archive(self):
+        # Built once per load and only when the renderer asks for the overlays.
+        if self.archive is None:
+            self.archive = print_archive(self.tape['ts_event'].to_numpy(), self.tape['price_tq'].to_numpy(),
+                                         self.tape['size'].to_numpy(), int(self.start))
+        return self.archive
+
     def bar_markers(self, bars):
         if not self.markers:
             return []
@@ -534,7 +566,7 @@ class Replay:
                             rows.slice(first, self.next_spawn-first).select('timestamp_ns', 'p_no_fill',
                                                                           'p_toxic', 'raw_p_no_fill', 'raw_p_toxic').iter_rows())
                             if p is not None]
-        frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
+        frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index, prints=n,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
                     regimeChanges=self.regimes,
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
@@ -544,7 +576,8 @@ class Replay:
                     stream=[(t-self.start)/NS for t in self.stream],
                     jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},
                     interval=self.interval, markers=self.bar_markers(bars), depth=self.depth,
-                    bars=bars, tape=tape, queue=queue, curves=curves, **depth)
+                    bars=bars, warmup=index.preceding_closes(n, len(bars)) if bars else [],
+                    tape=tape, queue=queue, curves=curves, **depth)
         if profile is not None:
             frame['profile'] = profile
         return frame
@@ -669,6 +702,19 @@ class Handler(BaseHTTPRequestHandler):
                 day = clock.day
                 detail = {'/spawn': day.spawn_detail, '/event': day.event_detail, '/day': day.day_detail}[self.path]()
             self.respond(detail)
+        elif self.path == '/prints' and self.server.loader.clock:
+            clock = self.server.loader.clock
+            with clock.changed:
+                archive = clock.day.print_archive()
+                day = clock.day.identity['id']
+                start = clock.day.start // 1_000_000
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Length', str(len(archive)))
+            self.send_header('X-Replay-Day', day)
+            self.send_header('X-Replay-Start', str(start))
+            self.end_headers()
+            self.wfile.write(archive)
         elif self.path == '/frames' and self.server.loader.clock:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
