@@ -29,9 +29,9 @@ import time as time_module
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping, Optional
+from typing import Callable, Iterable, Iterator, Mapping, Optional
 
 import polars as pl
 
@@ -257,7 +257,13 @@ def _definition_summary(rec) -> dict:
     return summary
 
 
-def iter_selected_rows(records, instrument_map, selected_ids, stats=None):
+def iter_selected_rows(records, instrument_map, selected_ids, stats=None, bounds=None):
+    """The normalized rows of the selected instruments, optionally inside one window.
+
+    bounds is a (start_ns, end_ns) half open window in UTC nanoseconds. It bounds a
+    bundle that holds more than one UTC day to the day that the caller converts, so
+    a row outside the window never enters the output, the counters or the stats.
+    """
     if stats is None:
         stats = IngestStats()
     for rec in records:
@@ -291,6 +297,8 @@ def iter_selected_rows(records, instrument_map, selected_ids, stats=None):
             instrument_id=instrument_id,
             flags=fields["flags"],
         )
+        if bounds is not None and not bounds[0] <= row["ts_event"] < bounds[1]:
+            continue
         stats.selected_records += 1
         stats.selected_instrument_ids.add(instrument_id)
         stats.action_counts_selected[row["action"]] += 1
@@ -504,24 +512,43 @@ def _require_complete_zstd_frames(path: Path) -> None:
         raise ValueError(f"Incomplete zstd frame at end of {path}")
 
 
-def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: int = 500000) -> dict:
+def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: int = 500000,
+                     progress: Optional[Callable[[str], None]] = None,
+                     day: Optional[date] = None) -> dict:
+    """Convert one MBO file to the normalized parquet of one day.
+
+    day bounds the conversion to one UTC day of a bundle that holds several days.
+    Every other day of the same bundle stays out of the output, so one converted
+    file keeps the one UTC day per file that the export pipeline reads. A window
+    that holds no selected record is refused instead of written as an empty day.
+
+    progress receives a stage string at each cancel point of the decode and of
+    the write, so a caller can stop the conversion. A stopped conversion raises
+    out of this function and leaves no part file and no published file.
+    """
     import databento
     from databento_dbn import Compression
 
+    stage = progress or (lambda message: None)
+    stage("Reading the DBN metadata")
     started = time_module.time()
     in_path = Path(path)
     out_file = Path(out_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     store = databento.DBNStore.from_file(str(in_path))
     metadata = store.metadata
-    file_date = datetime.fromtimestamp(int(metadata.start) / 1e9, tz=timezone.utc).date()
-    instrument_map = instrument_map_from_metadata(metadata.mappings, on_date=file_date)
+    file_date = datetime.fromtimestamp(int(metadata.start) // 1_000_000_000, tz=timezone.utc).date()
+    instrument_map = instrument_map_from_metadata(metadata.mappings, on_date=day or file_date)
     selected_ids = select_instrument_ids(instrument_map, target_symbol)
     if len(selected_ids) != 1:
         raise ValueError(
             f"Target {target_symbol!r} resolved to {sorted(selected_ids)!r}. "
             "This gate requires exactly one instrument."
         )
+    bounds = None
+    if day is not None:
+        opened = int(datetime.combine(day, time.min, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
+        bounds = opened, opened + 86400 * 1_000_000_000
     stats = IngestStats()
     parts_dir = Path(str(out_file) + ".parts")
     publish_path = None
@@ -544,6 +571,7 @@ def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: in
             part_paths.append(part_path)
             part_index += 1
             chunk = []
+            stage(f"Decoded {stats.selected_records:,} records")
 
         decode_started = time_module.time()
         try:
@@ -552,7 +580,7 @@ def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: in
                     "error",
                     message=r"DBN file is truncated or contains an incomplete record",
                 )
-                for row in iter_selected_rows(store, instrument_map, selected_ids, stats):
+                for row in iter_selected_rows(store, instrument_map, selected_ids, stats, bounds):
                     chunk.append(row)
                     if len(chunk) >= chunk_rows:
                         flush()
@@ -567,6 +595,10 @@ def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: in
         if store.compression == Compression.ZSTD:
             _require_complete_zstd_frames(in_path)
         decode_seconds = time_module.time() - decode_started
+        if day is not None and not stats.selected_records:
+            raise ValueError(
+                f"Bundle {in_path.name} holds no {target_symbol} record on {day}"
+            )
         if stats.selected_instrument_ids != selected_ids:
             raise ValueError(
                 "Selected stream instrument ids "
@@ -574,6 +606,7 @@ def convert_dbn_file(path, out_path, target_symbol: str = "ESU4", chunk_rows: in
                 f"the target set {sorted(selected_ids)!r}"
             )
         write_started = time_module.time()
+        stage("Writing the converted day")
         fd, publish_name = tempfile.mkstemp(
             dir=str(out_file.parent),
             prefix=out_file.name + ".tmp-",

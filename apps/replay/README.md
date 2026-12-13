@@ -123,6 +123,47 @@ A row states the number of breaks of more than one second, their total duration,
 Every missing range unfolds below the day, with both of its ends to the nanosecond.
 A day without stored decisions shows a dash.
 
+## Import a bundle
+
+**Import** in the header of Home or of the workspace opens the import wizard, which shows its three steps as pick a file, convert and done.
+The open dialog picks one or more `.dbn.zst` files of a GLBX MBO delivery.
+The wizard lists the UTC dates declared by each bundle’s metadata.
+Dates can be empty.
+Conversion confirms that the selected instrument has records on the selected date.
+A row states the UTC day and the dataset that takes its instrument.
+A row that no dataset can take states its own file name and the reason.
+A day joins the dataset that carries its instrument: ESH5 for `bear` and ESU4 for `esu24`.
+A file that holds the instruments of both shipped expiries is refused, because converting it would pick the wrong one.
+One row is one day of one file, so a multi-day bundle offers every day and converts only the days that are picked.
+
+The sidecar validates every picked file before it converts anything: the file must exist, its name must end in `.dbn.zst` and its first bytes must start a zstd frame.
+A file that fails validation states the reason, stays unselected and changes nothing on disk.
+An import never replaces a converted file.
+If both UTC files exist but the session is missing, select the day to prepare only its session.
+When a missing UTC file arrives, the importer also prepares the next day’s session if needed.
+
+**Import** runs as a sidecar job through the same progress and cancel path as a load or a cache action.
+It reports the day that it converts, the day count and the decoded record count, and it cancels at the next stage boundary.
+Each day converts with `qsim.dbn_ingest.convert_dbn_file`, the converter that the ESU24 and ESH25 pipelines use, into a private staging directory beside the converted days.
+The converter keeps the records of the picked UTC day, so one converted file still holds one UTC day.
+Only a finished day links into `results/<dataset>_converted/YYYYMMDD.parquet`, and the cancel check holds the same lock as that link.
+A failed or cancelled conversion leaves no partial file.
+If the session export fails, Retry uses the converted file.
+A cancel that lands after a day finished keeps that day, because its file is whole, and it discards the day that was still writing.
+
+Each converted day then gains its stored decision export from the label pipeline that ships every other session.
+The export reads the two UTC days that the Globex session spans and publishes only the partition of the imported trading day, as `results/<dataset>_session/day_N.parquet`.
+That export holds the decisions that a replay reads, so an imported day opens with the same contract as a shipped day.
+A day without its previous UTC day cannot span its session, so it keeps its converted file and states the file that it needs.
+A cancel during that export takes effect when the label pipeline returns, because the pipeline reports no stage of its own.
+
+The days appear in the day browser and in the cache manager when the job settles, so no restart is needed.
+The last step states which days imported, which days were already converted and which days failed with the reason.
+It states for each imported day whether the day opens for replay, and a day that cannot open names the file that it still needs.
+A failed day reports through the usual **Retry** action with the same days, so a retry converts only the days that did not land.
+The first click and a retry run one lifecycle from the report of their own job, so a cancelled retry returns to the day list with the days that landed.
+A start that fails leaves the previous report in place, and the newer job id keeps that report off the screen.
+
 ## Status, help and export
 
 The workspace shows a status strip above the transport.

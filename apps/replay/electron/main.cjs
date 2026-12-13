@@ -39,7 +39,12 @@ function trusted(event) {
 }
 
 const dayId = /^[a-z0-9_-]+:\d{4}-\d{2}-\d{2}$/
+const isoDay = /^\d{4}-\d{2}-\d{2}$/
 const actions = ['play', 'event', 'spawn', 'speed', 'seek', 'reveal', 'session', 'select', 'display']
+// The open dialog authorizes the bundle files of one pick. The sidecar then
+// reads the days, the datasets and the duplicate state of those files, and an
+// import accepts a day only from that pick, including a retry of the same one.
+let authorized = new Set()
 
 // Validate a name before any dialog, capture or write uses it.
 function checkedName(name, extensions) {
@@ -122,6 +127,41 @@ async function start() {
     trusted(event)
     const response = await request('/cancel', { method: 'POST' })
     if (!response.ok) throw new Error('Cannot cancel replay load')
+  })
+  // The open dialog authorizes one bundle pick, and the sidecar then reads the
+  // day, the dataset and the duplicate state of every day that the pick holds.
+  ipcMain.handle('pickBundle', async event => {
+    trusted(event)
+    await ready()
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'DBN bundle', extensions: ['zst'] }],
+    })
+    if (canceled || !filePaths.length) return null
+    const paths = filePaths.map(file => path.resolve(file))
+    authorized = new Set(paths)
+    const response = await request('/bundle', { method: 'POST', body: JSON.stringify({ paths }) })
+    if (!response.ok) throw new Error('Cannot read the bundle')
+    return response.json()
+  })
+  // An import names days of the authorized pick. A renderer path that the dialog
+  // never authorized is refused, and a retry of the same days is accepted.
+  ipcMain.handle('importDays', async (event, days) => {
+    trusted(event)
+    await ready()
+    if (!Array.isArray(days) || !days.length || days.length > 256 ||
+        days.some(pick => !pick || typeof pick.path !== 'string' || typeof pick.day !== 'string' ||
+          !isoDay.test(pick.day) || !authorized.has(path.resolve(pick.path)))) {
+      throw new Error('Invalid import request')
+    }
+    const picks = days.map(pick => ({ path: path.resolve(pick.path), day: pick.day }))
+    const response = await request('/import', { method: 'POST', body: JSON.stringify({ days: picks }) })
+    if (!response.ok) throw new Error('Cannot start the import')
+  })
+  ipcMain.handle('importReport', async event => {
+    trusted(event)
+    await ready()
+    return (await request('/import')).json()
   })
   ipcMain.handle('cacheJob', async (event, action, day) => {
     trusted(event)
@@ -245,7 +285,7 @@ else {
     event.preventDefault()
     stopping = true
     stream?.abort()
-    const timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+    const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
     child.once('exit', () => { clearTimeout(timer); app.quit() })
     child.kill('SIGTERM')
   })

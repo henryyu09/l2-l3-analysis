@@ -10,6 +10,8 @@ import { Transport, type Action } from './Transport'
 import { controlQueue, cursor, datasets, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
 import { formatBytes, type CacheAction, type CacheReport, type CoverageReport } from './cache'
 import { CacheManager } from './CacheManager'
+import { useImportWizard } from './ImportWizard'
+import { failure, failures, type Pick, type Plan, type Report } from './import'
 import { frameBuffer } from './frameBuffer'
 import { exportCsv, exportJson, exportName, screenshotName, selected, type DayStamp, type ExportFormat, type SliceRequest } from './export'
 import { copyLink } from './link'
@@ -46,6 +48,9 @@ declare global {
       cache(): Promise<CacheReport>
       gaps(): Promise<CoverageReport>
       cacheJob(action: CacheAction, day: string): Promise<void>
+      pickBundle(): Promise<Plan | null>
+      importDays(days: Pick[]): Promise<void>
+      importReport(): Promise<Report>
       copy?(text: string): Promise<boolean>
     }
   }
@@ -81,9 +86,10 @@ function Controls({ onHelp }: { onHelp(): void }) {
 const controls = controlQueue(window.replay.control, error => usePlayback.setState({ error }))
 const { control } = controls
 
-function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse }: {
+function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse, wizard }: {
+  wizard: React.ReactNode
   day: Day; days: Day[]; model: string | null; sidecar: string; job?: Job
-  run(operation: Operation): Promise<boolean>; retryNow(): void; home(): void; browse(): void
+  run(operation: Operation): Promise<boolean>; retryNow(): Promise<boolean>; home(): void; browse(): void
 }) {
   const { frame, error, links, inspect, tab, retry } = usePlayback()
   const { reveal, regime } = frame ?? {}
@@ -255,6 +261,7 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
       }}>Inspector</button>
       <button aria-pressed={rail === 'report'} onClick={() => setReport(rail !== 'report')}>Session report</button>
       <CacheManager run={run} retry={retry} retryNow={retryNow} job={job}/>
+      {wizard}
     </header>
     <section><h2 className="wick-head">Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
@@ -413,9 +420,13 @@ function App() {
   const prototype = days.find(day => day.id === 'bear:2025-03-11')
   // A stale health reply cannot report a live job, so it must not hold the UI busy.
   const busy = !!starting || (!health.error && (!!pending || !!status?.loading))
-  const verb = status?.job === 'clear' ? 'Clearing' : status?.job === 'rebuild' ? 'Rebuilding' : 'Loading'
+  const verb = status?.job === 'clear' ? 'Clearing' : status?.job === 'rebuild' ? 'Rebuilding'
+    : status?.job === 'import' ? 'Importing' : 'Loading'
+  // An import converts a bundle, not one day, so its label names the bundle.
+  const label = status?.job === 'import' ? 'bundle'
+    : status?.loading?.split(':')[1] ?? pending?.operation.day.date ?? 'day'
   const job: Job | undefined = busy
-    ? { verb, label: status?.loading?.split(':')[1] ?? pending?.operation.day.date ?? 'day',
+    ? { verb, label,
         stage: status?.progress ?? 'Opening',
         cancelDisabled: !status?.loading || status?.progress === 'Cancelling' }
     : undefined
@@ -497,6 +508,29 @@ function App() {
     if (operation.kind === 'slice') {
       return window.replay.slice(operation.day, operation.format, operation.request)
     }
+    if (operation.kind === 'import') {
+      await window.replay.importDays(operation.days)
+      // The sidecar converts on its own thread, so the app waits for the health
+      // reply that reports the job settled, as a cache action does. A cancelled
+      // import settles without an error, because the report of that job states
+      // the cancellation and the days that it kept.
+      for (;;) {
+        const reply = await health.refetch()
+        if (reply.error) throw reply.error
+        if (!reply.data) throw Error('The import lost its sidecar')
+        if (!reply.data.loading) break
+        await new Promise<void>(resolve => setTimeout(resolve, 300))
+      }
+      // A failed day names itself and its reason, so the stored retry repeats
+      // this request and converts only the days that did not land.
+      const report = await window.replay.importReport()
+      client.setQueryData(['import'], report)
+      if (report.error) throw Error(report.error)
+      if (report.cancelled) return
+      const failed = failures(report)
+      if (failed.length) throw Error(failure(failed))
+      return
+    }
     if (operation.kind === 'cache') {
       await window.replay.cacheJob(operation.action, `${operation.day.dataset}:${operation.day.date}`)
       // The sidecar runs the job on its own thread, so the app waits for the
@@ -541,13 +575,24 @@ function App() {
         await Promise.all([client.invalidateQueries({ queryKey: ['cache'] }),
                            client.invalidateQueries({ queryKey: ['gaps'] })])
       }
+      // An import changes the days that the browser offers, their coverage and the
+      // derived cache of an earlier load, so all of them read again at every
+      // settlement. The terminal report is already cached.
+      if (operation.kind === 'import') {
+        await Promise.all([client.invalidateQueries({ queryKey: ['inventory'] }),
+                           client.invalidateQueries({ queryKey: ['cache'] }),
+                           client.invalidateQueries({ queryKey: ['gaps'] })])
+      }
     }
   }
 
   // The stored failure is the only operation a retry may run, and the store
-  // update is synchronous, so a second click cannot start it twice.
-  function retryNow() {
-    void retryOnce(usePlayback, operation => {
+  // update is synchronous, so a second click cannot start it twice. The import
+  // wizard awaits this call, so a retry enters the same lifecycle as a first run.
+  const wizard = useImportWizard({ run: attempt, retry, retryNow, job })
+  function retryNow(): Promise<boolean> {
+    return retryOnce(usePlayback, operation => {
+      if (operation.kind === 'import') return wizard.lifecycle(operation.days)
       if (operation.kind === 'export' && !operation.target) {
         const selection = usePlayback.getState().frame?.selection
         if (selection) return attempt({ ...operation, ns: selection.ns, target: selected(selection) })
@@ -560,7 +605,7 @@ function App() {
   const browser = <Browser days={days} current={status?.current} cached={sizes} open={openDay} busy={busy} />
   if (workspace && current) return <>
     <Workspace key={current.id} day={current} days={days} model={inventory.data?.model ?? null} sidecar={sidecar} job={job}
-      run={attempt} retryNow={retryNow}
+      run={attempt} retryNow={retryNow} wizard={wizard.view}
       home={() => { save(); setWorkspace(false) }} browse={() => drawer.current?.showModal()} />
     <dialog ref={drawer}>
       <button className="self-end" onClick={() => drawer.current?.close()}>Close</button>
@@ -573,6 +618,7 @@ function App() {
       <span className="ml-auto">Sidecar <b className={health.error ? 'ask' : 'bid'}>{health.error ? 'Offline' : status ? 'Online' : 'Starting'}</b></span>
       <span>Frozen model <code className="tag">{inventory.data?.model ? `Verified · ${inventory.data.model}` : inventory.isError || inventory.data ? 'Unavailable' : 'Checking'}</code></span>
       <CacheManager run={attempt} retry={retry} retryNow={retryNow} job={job}/>
+      {wizard.view}
     </header>
     <div className="flex items-center gap-4">
       <button disabled={!prototype || busy} onClick={() => prototype && openDay(prototype)}>Open prototype · 2025-03-11</button>

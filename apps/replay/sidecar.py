@@ -5,6 +5,8 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
+import signal
 from threading import Condition, Lock, Thread
 from time import monotonic
 
@@ -13,12 +15,14 @@ import polars as pl
 
 from qsim.frozen_model import load_manifest
 from qsim.l3_recon import RollingEventTracker, spawn_label
+from .bundles import LIMIT, choose, import_days, probe, recover_staging
 from .cache import artifact_paths, clear, listing, rebuild
 from .day import STRIDE, checkpoints, event, events, prepare, predictions, restore, session_rows
 from .inventory import DATASETS, FROZEN, NS, discover, inventory, manifest
 
 FPS = 30
 HISTORY = 24
+PICKED_DAY = re.compile(r'\d{4}-\d{2}-\d{2}')
 LARGE_TRADE = 50
 INTERVALS = (100, 1000, 5000, 15000, 60000)
 
@@ -1225,6 +1229,10 @@ class Loader:
         self.lock = Lock()
         self.clock = self.current = self.loading = self.progress = self.error = self.job = None
         self.cancelled = False
+        # The report of the last import job and the id that names it, so the
+        # wizard reads the result of the job that it started and no earlier one.
+        self.imported, self.jobs = None, 0
+        self.stopping = False
 
     def status(self):
         with self.lock:
@@ -1270,6 +1278,63 @@ class Loader:
             # A cancel that arrives after the last stage changes nothing, so it
             # never reports a cache job that did write its artifacts as cancelled.
             self.error = error
+            self.job = self.loading = self.progress = None
+            self.cancelled = False
+
+    def start_import(self, days):
+        """Start one import job for the picked days of the picked bundles."""
+        if (not isinstance(days, list) or not days or len(days) > LIMIT
+                or not all(isinstance(pick, dict) and isinstance(pick.get('path'), str)
+                           and pick['path'].endswith('.dbn.zst')
+                           and isinstance(pick.get('day'), str) and PICKED_DAY.fullmatch(pick['day'])
+                           for pick in days)):
+            raise ValueError('Invalid import')
+        with self.lock:
+            if self.loading or self.stopping:
+                raise ValueError('Another job is running')
+            self.jobs += 1
+            job = self.jobs
+            self.job, self.loading, self.progress = 'import', 'bundle', 'Reading the bundle'
+            self.error = self.imported = None
+            # Non-daemon so normal shutdown waits for staging cleanup.
+            Thread(target=self.import_job, args=(days, job), daemon=False).start()
+
+    def shutdown(self):
+        with self.lock:
+            self.stopping = True
+            if self.job == 'import':
+                self.cancelled = True
+
+    def publish(self, staged, target):
+        """Publish one finished day, unless a cancel owns the job.
+
+        The check and the link run under the loader lock, so a cancel that lands
+        before the publish keeps the day off the disk and a cancel that lands
+        after it states the day as imported, never as cancelled.
+        """
+        with self.lock:
+            if self.cancelled:
+                raise InterruptedError
+            os.link(staged, target)
+
+    def import_job(self, days, job):
+        """Convert the picked days and build the stored session of each one."""
+        try:
+            outcomes, cancelled = import_days(
+                choose(probe([pick['path'] for pick in days]), days),
+                progress=self.update, publish=self.publish)
+            report = dict(days=outcomes, cancelled=cancelled, error=None, job=job)
+        except InterruptedError:
+            # A stop before the first day leaves the disk unchanged, so the
+            # report states the stop and no outcome.
+            report = dict(days=[], cancelled=True, error=None, job=job)
+        except Exception as exc:
+            report = dict(days=[], cancelled=False, error=str(exc) or type(exc).__name__, job=job)
+        with self.lock:
+            # A cancel that arrives after the last day changes nothing, so the
+            # report states the work that the disk holds and not a cancellation.
+            self.error = report['error']
+            self.imported = report
             self.job = self.loading = self.progress = None
             self.cancelled = False
 
@@ -1333,6 +1398,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(inventory())
         elif self.path == '/cache':
             self.respond(listing(list(discover()), manifest()))
+        elif self.path == '/import':
+            self.respond(self.server.loader.imported
+                         or dict(days=[], cancelled=False, error=None, job=0))
         elif self.path == '/gaps':
             try:
                 self.respond(coverage_listing(list(discover())))
@@ -1381,9 +1449,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(loader.status())
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 512:
+            # A bundle request carries the path of every picked file, so it needs
+            # more room than a command that names one day.
+            limit = 262144 if self.path in ('/bundle', '/import') else 512
+            if not 0 < size <= limit:
                 raise ValueError
             command = json.loads(self.rfile.read(size))
+            if self.path == '/bundle':
+                return self.respond(dict(days=probe(**command)))
+            if self.path == '/import':
+                loader.start_import(**command)
+                return self.respond(loader.status())
             if self.path == '/load':
                 loader.start(**command)
                 return self.respond(loader.status())
@@ -1426,5 +1502,12 @@ if __name__ == '__main__':
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         server.secret = os.environ['REPLAY_KEY']
         server.loader = Loader()
+        recover_staging()
+
+        def stop(signum, frame):
+            server.loader.shutdown()
+            raise SystemExit
+
+        signal.signal(signal.SIGTERM, stop)
         print(f'PORT {server.server_port}', flush=True)
         server.serve_forever()

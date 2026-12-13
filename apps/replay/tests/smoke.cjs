@@ -50,14 +50,17 @@ const gaps = { days: [{ id: 'bear:2025-03-11', gaps: 2, total: 3600.5,
     { start: '2025-03-11 08:14:03.250000000', end: '2025-03-11 09:14:03.750000000' },
     { start: '2025-03-11 10:00:00.000000000', end: '2025-03-11 10:00:00.500000000' },
   ], covered: 0.9643 }] }
-const commands = [], slices = [], cacheActions = [], cacheFails = []
+const commands = [], slices = [], cacheActions = [], cacheFails = [], imports = []
+// The one bundle that the open dialog hands over, and the path that it never did.
+const bundle = '/tmp/replay-smoke-day.dbn.zst'
 let current = null, copied, saved, inventoryReads = 0, cacheRunning = 0, cacheError = null
 const output = path.join(dir, 'slice.json')
-let truncate = false, failCoverage = true
+let truncate = false, failCoverage = true, importReports = 0
 dialog.showSaveDialog = async (_, options) => {
   saved = options.defaultPath
   return saved.endsWith('-slice.json') ? { canceled: false, filePath: output } : { canceled: true }
 }
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [bundle] })
 clipboard.writeText = text => { copied = text; throw Error('Copy failed') }
 dialog.showErrorBox = (_, message) => { console.error(message); app.quit() }
 // Keep the real preload, IPC handlers and frame stream. No market data is required.
@@ -99,6 +102,20 @@ global.fetch = async (url, options) => {
         { id: 'esu24', bytes: 0, days: [] }, { id: 'dataset9', bytes: 0, days: [] }] })
     }
     case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }, other], model: 'test' })
+    case '/bundle': return Response.json({ days: [{ path: bundle, name: 'replay-smoke-day.dbn.zst',
+      day: '2025-03-11', dataset: 'bear', symbol: 'ESH5', status: 'ready', reason: null }] })
+    case '/import': {
+      if (options?.method === 'POST') {
+        imports.push(JSON.parse(options.body))
+        return Response.json({})
+      }
+      importReports++
+      const failed = imports.length === 2
+      return Response.json({ job: imports.length, error: null, cancelled: !failed, days: [{
+        id: day.id, dataset: day.dataset, day: day.date, name: 'replay-smoke-day.dbn.zst',
+        status: failed ? 'failed' : 'imported', reason: failed ? 'Disk full' : null,
+        replay: false, sessionPending: true }] })
+    }
     case '/load': current = JSON.parse(options.body).day; return Response.json({})
     case '/prints': return new Response(prints.buffer, { headers: {
       'X-Replay-Day': day.id, 'X-Replay-Start': String(close - 120000),
@@ -155,7 +172,24 @@ app.once('browser-window-created', (_, win) => {
         button('CSV').click()
         await wait(() => document.body.innerText.includes('Nothing is selected'))
         if (document.body.innerText.includes('Copy failed') || !button('Retry')) throw Error('Stale failure')
+        // The open dialog authorizes the files of one pick, so an import runs a
+        // day of that pick and refuses every path that the pick never named.
+        const plan = await window.replay.pickBundle()
+        await window.replay.importDays([{ path: plan.days[0].path, day: '2025-03-11' }])
+        for (const days of [[{ path: '/tmp/planted.dbn.zst', day: '2025-03-11' }],
+          [{ path: plan.days[0].path, day: '2025-03-11x' }],
+          [{ path: plan.days[0].path, day: '2025-03-11' }, { path: '/tmp/planted.dbn.zst', day: '2025-03-11' }],
+          []]) {
+          try {
+            await window.replay.importDays(days)
+          } catch (error) {
+            if (/Invalid import request/.test(String(error))) continue
+            throw error
+          }
+          throw Error(`untrusted import request was accepted: ${JSON.stringify(days)}`)
+        }
       })
+      assert.deepEqual(imports, [{ days: [{ path: bundle, day: '2025-03-11' }] }])
       assert.deepEqual(commands.filter(c => c.action !== 'display'), [{ action: 'event', value: 1 }, { action: 'spawn', value: -1 }])
       assert.equal(copied, 'esreplay://bear:2025-03-11?ns=1741699200123456789')
       const ns = '1741699200123456790'
@@ -167,6 +201,31 @@ app.once('browser-window-created', (_, win) => {
         while (document.querySelector('.status .info button, .status [role=status]')) await new Promise(requestAnimationFrame)
       })
       assert.match(saved, /123456790-event\.csv$/)
+      // Retry outside the closed wizard must restore the selection and show the new report.
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 150; i++) {
+            if (check()) return
+            await new Promise(resolve => setTimeout(resolve, 20))
+          }
+          throw Error(document.body.innerText)
+        }
+        const button = text => [...document.querySelectorAll('button')].find(b =>
+          b.textContent === text && b.getClientRects().length)
+        button('Import').click()
+        button('Choose a .dbn.zst bundle').click()
+        await wait(() => button('Import 1 day'))
+        button('Import 1 day').click()
+        const wizard = document.querySelector('.wizard')
+        await wait(() => wizard.innerText.includes('Disk full') && wizard.innerText.includes('1 failed'))
+        wizard.close()
+        button('Retry').click()
+        await wait(() => wizard.open && wizard.innerText.includes('Import cancelled') &&
+          wizard.innerText.includes('Prepare session only') && wizard.querySelector('input:checked'))
+        wizard.close()
+      })
+      assert.equal(importReports, 2)
+      assert.deepEqual(imports[2], imports[1])
       // The session report reads the frame, and its slice export meets the bridge,
       // the request filters and the serializer in one pass.
       await run(async () => {

@@ -1,5 +1,6 @@
 import type { CacheAction } from './cache'
 import type { DayStamp, ExportFormat, ExportTarget, SliceRequest } from './export'
+import type { Pick } from './import'
 import type { Cursor } from './workspace'
 
 export type DayTarget = { id: string; date: string; replay: boolean }
@@ -9,6 +10,7 @@ export type Operation =
   | { kind: 'export'; format: ExportFormat; day: DayStamp; target?: ExportTarget; ns: string }
   | { kind: 'slice'; format: ExportFormat; day: DayStamp; request: SliceRequest }
   | { kind: 'cache'; action: CacheAction; day: DayStamp }
+  | { kind: 'import'; days: Pick[] }
   | { kind: 'screenshot'; day: DayStamp; ns: string }
   | { kind: 'copy'; day: DayStamp; ns: string }
   | { kind: 'cancel' }

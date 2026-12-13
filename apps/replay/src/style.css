@@ -141,6 +141,20 @@ dialog.popup.cache { width: 980px; }
 .cache .confirm button { height: 26px; padding: 0 12px; margin-left: 0; font-size: 12px; }
 .cache .confirm .danger { background: #ff807e; border-color: transparent; color: #2a0b0a; }
 .cache .confirm .danger:hover { background: #ffa19f; }
+dialog.popup.wizard { width: 640px; }
+.wizard .head, .wizard .line { display: flex; align-items: center; gap: 12px; font-size: 12px; }
+.wizard .head strong { font-size: 16px; }
+.wizard .head button, .wizard .line button { margin-left: auto; }
+.wizard .line button { height: 24px; padding: 0 10px; font-size: 12px; }
+.wizard .line .primary { width: auto; padding: 0 14px; }
+.wizard .steps { display: flex; align-items: center; gap: 18px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: #95a5bd; }
+.wizard .steps li[aria-current=step] { color: #41dac1; font-weight: 600; }
+.wizard .rows { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; max-height: 46vh; overflow-y: auto; scrollbar-width: thin; font-size: 12px; }
+.wizard .rows li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 1px solid #253041; border-radius: 6px; }
+.wizard .rows label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
+.wizard .rows span { overflow-wrap: anywhere; }
+.wizard .rows small { min-width: 0; overflow-wrap: anywhere; color: #95a5bd; font: 11px ui-monospace, Menlo, monospace; }
+.wizard .rows input { flex: none; cursor: pointer; }
 .home, dialog[open] { display: flex; flex-direction: column; gap: 18px; padding: 24px; }
 .home, dialog:not(.popup) { height: 100vh; }
 .home { max-width: 1320px; margin: auto; }

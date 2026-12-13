@@ -100,16 +100,16 @@ def discover(root=ROOT):
                     continue
                 if day.weekday() < 5:
                     dates.add(day)
-        valid = {p for p, _ in sessions.values()}
+        history = []
         for day in sorted(dates):
             files = tuple(converted / f'{d:%Y%m%d}.parquet' for d in (day - DAY, day)) if symbol else ()
             days = ()
             coverage = None
             if day in sessions:
                 path, coverage = sessions[day]
-                i = int(path.stem[4:])
-                prior = [path.with_name(f'day_{n}.parquet') for n in range(i-5, i)]
-                days = (*prior, path) if all(p in valid for p in prior) else (path,)
+                # Export numbers follow publication order, not trading dates.
+                days = (*history[-5:], path) if len(history) >= 5 else (path,)
+                history.append(path)
             yield Session(dataset, day, days, files, coverage)
 
 
