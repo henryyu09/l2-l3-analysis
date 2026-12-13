@@ -55,11 +55,47 @@ It writes only local replay caches to `.cache/`.
 Delete that directory with the app closed to rebuild predictions and FIFO checkpoints after code changes.
 Cache keys include source file sizes and modification times, and prediction keys also include the manifest digest.
 
+## Transport and navigation
+
+- Drag the scrubber and release to seek.
+  Gray ticks mark session coverage and gold ticks mark bookmarks.
+  **Current session only** limits the clock to the first and last stored decisions from inventory.
+  If the clock is outside that range, it moves to the nearest bound.
+  Turn the option off to use the first through last tick of the same loaded stream.
+- **Go To** accepts a UTC clock such as `16:00:00.125` or elapsed time such as `+18:00` from the Globex open.
+  Seconds are optional and fractional seconds accept up to nine digits.
+  Enter confirms and Esc cancels.
+  The dialog rejects times outside the active range.
+- Click a candle to seek to the start of its UTC second, limited to the active range.
+  The candle can disappear until its first trade occurs again.
+  Chart clicks, Go To, jumps and scrub seeks preserve play or pause unless the clock reaches the end.
+- **Space** toggles play and pause.
+  **Left / Right** pause and step one MBO row, including rows with the same timestamp.
+  **Shift + Left / Right** pause and step to the previous or next decision's first `F_LAST` row.
+  **Home / End** seek to the active bounds.
+  Shortcuts do not apply in text fields or dialogs.
+- Choose 0.1×, 0.25×, 0.5×, 1×, 2×, 5×, 10× or **Max**.
+  Max processes consecutive batches of 256 rows for 80% of each 30 fps frame period and reserves the rest for frame delivery.
+  Its simulated speed varies with tick density and available CPU time.
+- Open **Bookmarks** to capture the current time, enter a name and optional note, then select **Add Bookmark**.
+  Click a saved entry to seek or **Delete** to remove it.
+  Bookmarks survive a visit to Home but not a different day load or app restart.
+  Entries outside the active range cannot be selected.
+
+The jump arrows select the nearest distinct time strictly before or after the playhead in the active range.
+An arrow is disabled if no such time exists.
+The sidecar indexes these targets once per day load and uses binary search for adjacent times:
+
+- **Fill** and **Toxic** use decision times with a positive one-second fill flag on either side.
+  Toxic also requires the one-second adverse flag on that side.
+  These jumps identify decisions by future outcome, not execution times.
+  They do not change the queue's outcome gates.
+- **Large Trade** means one tape print of at least 50 contracts, not a sum across prints.
+- **Regime Change** uses transitions between time-ordered prediction regimes.
+  Current exports use one regime per session, so both arrows stay disabled.
+
 ## Read the replay
 
-- Drag the scrubber and release it to seek.
-  Event pauses and applies one MBO row, including rows that share a timestamp.
-  Spawn pauses at the next stored decision's first `F_LAST` row.
 - Prices are ES points.
   Candles show the latest 150 traded seconds and exclude future trades from the current second.
   Empty seconds have no candle.
@@ -96,6 +132,15 @@ It reads the original session features instead.
 Local inventory took 159 ms for 90 sessions.
 Cold loads took 23.134 s for ESH5 on March 10, 2025 (22,454,144 events) and 13.236 s for ESU4 on June 18, 2024 (8,293,902 events).
 These times exclude Python startup, inventory and UI rendering.
+
+March 11 navigation measurements on the warm prototype day:
+
+- Index construction took 101 ms of a 2.495 s load.
+- Seeks at 1,800 / 53,900 / 64,800 session seconds took 54 / 226 / 118 ms.
+- Next and previous jumps near 16:00 UTC took 6 / 105 ms for Fill, 7 / 119 ms for Toxic and 115 / 88 ms for Large Trade.
+- At 1×, 10× and Max, decoded throughput was 29.98, 29.98 and 29.81 fps respectively.
+  The corresponding p95 frame intervals were 38.22, 38.53 and 35.00 ms.
+  Max advanced 1,344 simulated seconds in about 10 wall seconds on this segment.
 
 Original March 11 prototype measurements with 24,810,864 events:
 

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { create } from 'zustand'
-import { clock, plots, scrubPreviewMs, type Frame } from './plots'
+import { plots, scrubPreviewMs, type Frame } from './plots'
+import { Transport, type Action } from './Transport'
+import type { Bookmark } from './navigation'
 import { frameBuffer } from './frameBuffer'
 import './style.css'
 
-type Action = 'play' | 'event' | 'spawn' | 'speed' | 'seek' | 'reveal'
 type Day = {
   id: string; dataset: string; date: string; symbol: string | null
   begin: string | null; end: string | null; warning: string | null
@@ -22,58 +23,43 @@ declare global {
       inventory(): Promise<{ model: string | null; days: Day[] }>
       load(day: string): Promise<void>
       cancel(): Promise<void>
-      control(action: Action, value?: number | boolean): Promise<void>
+      control(action: Action, value?: number | boolean | 'max'): Promise<void>
       subscribe(listener: (json: string) => void): () => void
     }
   }
 }
 
-const usePlayback = create<Pick<Frame, 'playing' | 'speed' | 'reveal' | 'time' | 'ms' | 'index' | 'regime'> & { error?: string }>(() => ({
-  playing: false, speed: 1, reveal: false, time: 0, ms: 0, index: 0, regime: '',
-}))
+const usePlayback = create<{
+  frame?: Frame; error?: string; bookmarks: Bookmark[]
+}>(() => ({ bookmarks: [] }))
+
+function Controls() {
+  const { frame, bookmarks } = usePlayback()
+  return frame && <Transport frame={frame} control={control} bookmarks={bookmarks}
+    save={bookmarks => usePlayback.setState({ bookmarks })} />
+}
 let pending = Promise.resolve()
-function control(action: Action, value?: number | boolean) {
+function control(action: Action, value?: number | boolean | 'max') {
   pending = pending.then(() => window.replay.control(action, value)).catch(error => {
     usePlayback.setState({ error: String(error) })
   })
 }
 
-function Transport() {
-  const { playing, speed, time, ms, index } = usePlayback()
-  const [scrub, setScrub] = useState<number>()
-  const shown = scrub == null ? ms : scrubPreviewMs(ms, time, scrub)
-  return <footer className="flex items-center gap-3">
-    <button className="primary" onClick={() => control('play', !playing)}>{playing ? 'Ⅱ  Pause' : '▶  Play'}</button>
-    <button onClick={() => control('event')}>Event ›</button>
-    <button onClick={() => control('spawn')}>Spawn ›</button>
-    <select aria-label="Playback speed" value={speed} onChange={e => control('speed', Number(e.target.value))}>
-      {[.1,.25,.5,1,2,5,10].map(v => <option key={v} value={v}>{v}×</option>)}
-    </select>
-    <input className="flex-1 min-w-0" type="range" min={0} max={86400} step={.001} aria-label="Seek session"
-      value={scrub ?? time} onChange={e => setScrub(Number(e.target.value))}
-      onPointerUp={e => { control('seek', Number(e.currentTarget.value)); setScrub(undefined) }}
-      onKeyUp={e => { control('seek', Number(e.currentTarget.value)); setScrub(undefined) }}
-      onPointerCancel={() => setScrub(undefined)} />
-    <div className="text-right font-mono whitespace-nowrap w-56">
-      <strong>{new Date(shown).toISOString().slice(5,10)} {clock(shown)} UTC</strong>
-      <div className="muted">Event {index.toLocaleString('en-US')}</div>
-    </div>
-  </footer>
-}
-
 function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): void }) {
-  const reveal = usePlayback(s => s.reveal)
-  const regime = usePlayback(s => s.regime)
+  const reveal = usePlayback(s => s.frame?.reveal ?? false)
+  const regime = usePlayback(s => s.frame?.regime ?? '')
   const error = usePlayback(s => s.error)
   useEffect(() => {
-    const view = plots()
+    const view = plots(second => {
+      const frame = usePlayback.getState().frame
+      if (frame) control('seek', second - scrubPreviewMs(frame.ms, frame.time, 0)/1000)
+    })
     const select = frameBuffer()
     let latest: Frame | undefined, requested = 0
     function draw() {
       requested = 0
       if (!latest) return
-      const { playing, speed, reveal, time, ms, index, regime } = latest
-      usePlayback.setState({ playing, speed, reveal, time, ms, index, regime })
+      usePlayback.setState({ frame: latest })
       view.draw(latest)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
@@ -109,7 +95,7 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       </div>
       <div className="orders"><canvas id="BID"/><canvas id="ASK"/></div>
     </section>
-    <Transport />
+    <Controls />
   </main>
 }
 
@@ -172,7 +158,7 @@ function App() {
     if (!requested || requested === 'starting' || !status || status.loading || health.error) return
     setRequested('')
     if (status.current === requested) {
-      usePlayback.setState({ error: undefined, reveal: false })
+      usePlayback.setState({ error: undefined, frame: undefined, bookmarks: [] })
       setWorkspace(true)
     } else setMessage(status.error || 'Load cancelled')
   }, [requested, status, health.error])

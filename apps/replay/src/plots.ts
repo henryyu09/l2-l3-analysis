@@ -5,8 +5,13 @@ const sides = ['BID', 'ASK'] as const
 type Side = typeof sides[number]
 type Level = [number | null, number, number]
 type Row = [Side, number, number, number, number, string, [number, number][], number]
-export type Frame = {
-  version: number; time: number; ms: number; index: number; playing: boolean; reveal: boolean; speed: number
+export type TransportFrame = {
+  sessionOnly: boolean; coverage: [number, number]; stream: [number, number]; largeTrade: number
+  jumps: Record<string, [number | null, number | null]>
+  speed: number | 'max'; playing: boolean; time: number; ms: number; index: number
+}
+export type Frame = TransportFrame & {
+  version: number; reveal: boolean
   regime: string; bid: Level[]; ask: Level[]; queue: Row[]
   tape: [number, string, number, number][]; bars: [UTCTimestamp, number, number, number, number][]
   curves: Record<Side, [number, number, number][]>
@@ -133,7 +138,7 @@ function queue(f: Frame) {
   }
 }
 
-export function plots() {
+export function plots(select: (second: number) => void) {
   const chart = createChart(document.getElementById('candles')!, {
     autoSize: true, handleScroll: false, handleScale: false,
     layout: { background: { type: ColorType.Solid, color: '#101722' }, textColor: muted, fontSize: 12 },
@@ -143,6 +148,9 @@ export function plots() {
   })
   const candles = chart.addSeries(CandlestickSeries, { upColor: bid, downColor: ask,
     wickUpColor: bid, wickDownColor: ask, borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .25 } })
+  chart.subscribeClick(({ time }) => {
+    if (typeof time === 'number') select(time)
+  })
   let previous: Frame | undefined
   return {
     draw(f: Frame) {

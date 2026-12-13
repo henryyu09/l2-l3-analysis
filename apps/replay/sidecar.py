@@ -17,6 +17,28 @@ from .inventory import DATASETS, FROZEN, NS, discover, inventory
 
 FPS = 30
 HISTORY = 24
+LARGE_TRADE = 50
+
+
+def navigation(labels, tape, probs):
+    # Exports carry horizon flags, not fill timestamps. Index decision instants.
+    fill = pl.col('filled_1000000000ns') == 1
+    toxic = pl.col('toxic_1000000000ns') == 1
+    regimes = probs.select('timestamp_ns', 'regime').sort('timestamp_ns')
+    changes = regimes.filter(pl.col('regime') != pl.col('regime').shift())
+    return {
+        'Fill': np.unique(labels.filter(fill)['timestamp_ns'].to_numpy()),
+        'Toxic': np.unique(labels.filter(fill & toxic)['timestamp_ns'].to_numpy()),
+        'Large Trade': np.unique(tape.filter(pl.col('size') >= LARGE_TRADE)['ts_event'].to_numpy()),
+        'Regime Change': np.unique(changes['timestamp_ns'].to_numpy()),
+    }
+
+
+def neighbors(times, now, bounds, start):
+    before = int(times.searchsorted(now)) - 1
+    after = int(times.searchsorted(now, side='right'))
+    return [(int(times[i])-start)/NS if 0 <= i < len(times) and bounds[0] <= times[i] <= bounds[1] else None
+            for i in (before, after)]
 
 
 class Bars:
@@ -82,11 +104,19 @@ class Replay:
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
         self.bars = Bars(self.tape)
-        self.playing = self.reveal = False
+        progress('Indexing navigation')
+        then = monotonic()
+        self.navigation = navigation(labels, self.tape, probs)
+        print(f'Navigation index: {monotonic()-then:.3f}s')
+        self.coverage = session.coverage
+        self.stream = int(self.ts[0]), int(self.ts[-1])
+        self.bounds = self.stream
+        self.limit = len(self.ts)
+        self.session_only = self.playing = self.reveal = False
         self.speed = 1
         self.index = -1
         midnight = self.end - self.end % (86400 * NS)
-        self.seek(midnight + 14 * 3600 * NS)
+        self.seek(self.clamp(midnight + 14 * 3600 * NS))
         print(f'Day loaded: {monotonic()-start:.3f}s, {len(self.ts)} events')
 
     def seek(self, now, stop=None):
@@ -95,9 +125,13 @@ class Replay:
         past = int(self.boundaries.searchsorted(stop))
         first = max(0, past - HISTORY)
         warm = min(stop, int(self.boundaries[first]))
-        if self.index < 0 or stop < self.index or warm - self.index > STRIDE:
+        if stop < self.index or warm // STRIDE * STRIDE > self.index:
             self.index, self.book = restore(self.states, warm, self.start, self.symbol, self.instrument)
             self.labels = deque(maxlen=HISTORY * 2)
+            self.next_spawn = first
+        elif first >= self.next_spawn:
+            # A forward jump need not track queues that will leave the frame.
+            self.labels.clear()
             self.next_spawn = first
         for i, row in enumerate(self.data.slice(self.index, stop-self.index).iter_rows(), self.index):
             e = event(row, self.symbol, self.instrument)
@@ -120,27 +154,55 @@ class Replay:
                                         [[0, label.total_queue_depth_ahead]]))
                 self.next_spawn += 1
         self.index, self.now = stop, now
-        if now >= self.end - 1:
+        if now >= self.bounds[1] and stop >= self.limit:
             self.playing = False
+
+    def clamp(self, now):
+        return min(self.bounds[1], max(self.bounds[0], now))
+
+    def advance_max(self, deadline):
+        # Spend the frame budget on consecutive MBO rows, not simulated seconds.
+        while self.index < self.limit:
+            stop = min(self.limit, self.index + 256)
+            self.seek(int(self.ts[stop-1]), stop)
+            if monotonic() >= deadline:
+                break
 
     def command(self, action, value=None):
         if action == 'play':
-            self.playing = bool(value) and self.now < self.end - 1
-        elif action == 'speed' and 0.1 <= value <= 10:
+            self.playing = bool(value) and self.index < self.limit
+        elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
             self.speed = value
         elif action == 'reveal':
             self.reveal = bool(value)
+        elif action == 'session':
+            self.session_only = bool(value)
+            self.bounds = self.coverage if self.session_only else self.stream
+            self.limit = int(self.ts.searchsorted(self.bounds[1], side='right'))
+            target = self.clamp(self.now)
+            if target != self.now or self.index >= self.limit:
+                self.seek(target)
         elif action == 'seek' and 0 <= value <= 86400:
-            self.seek(min(self.end - 1, self.start + int(value * NS)))
+            self.seek(self.clamp(self.start + round(value * NS)))
         elif action in ('event', 'spawn'):
             self.playing = False
+            back = value == -1
             i = self.index
+            between = i > 0 and self.ts[i-1] < self.now
             if action == 'spawn':
-                i = int(self.boundaries[self.next_spawn]) if self.next_spawn < len(self.spawns) else len(self.ts)
-            if i < len(self.ts):
-                self.seek(int(self.ts[i]), i+1)
+                j = self.next_spawn
+                if back:
+                    j = int(self.boundaries.searchsorted(i if between else i-1)) - 1
+                i = int(self.boundaries[j]) if 0 <= j < len(self.spawns) else (-1 if back else self.limit)
+            elif back:
+                i -= 1 if between else 2
+            if i < 0 or (i < self.limit and self.ts[i] < self.bounds[0]):
+                if self.now > self.bounds[0]:
+                    self.seek(self.bounds[0])
+            elif i >= self.limit:
+                self.seek(self.bounds[1])
             else:
-                self.seek(self.end - 1)
+                self.seek(int(self.ts[i]), i+1)
         else:
             raise ValueError('Invalid command')
 
@@ -164,6 +226,10 @@ class Replay:
                                                                           'p_toxic').iter_rows() if p is not None]
         return dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=self.regime,
+                    sessionOnly=self.session_only, largeTrade=LARGE_TRADE,
+                    coverage=[(t-self.start)/NS for t in self.coverage],
+                    stream=[(t-self.start)/NS for t in self.stream],
+                    jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},
                     bars=self.bars.through(n), tape=tape, queue=queue, curves=curves, **depth)
 
 
@@ -193,9 +259,13 @@ class Clock:
                     if self.day.playing:
                         now = monotonic()
                         deadline = (now if seen != self.version or now-deadline > 1/FPS else deadline) + 1/FPS
-                        delta = int((now-self.anchor)*NS*self.day.speed)
+                        if seen == self.version:
+                            if self.day.speed == 'max':
+                                self.day.advance_max(now + 0.8/FPS)
+                            else:
+                                delta = int((now-self.anchor)*NS*self.day.speed)
+                                self.day.seek(self.day.clamp(self.day.now+delta))
                         self.anchor = now
-                        self.day.seek(min(self.day.end-1, self.day.now+delta))
                     seen = self.version
                     frame = dict(version=seen, **self.day.frame())
                     data = b'data: ' + json.dumps(frame, separators=(',', ':')).encode() + b'\n\n'
