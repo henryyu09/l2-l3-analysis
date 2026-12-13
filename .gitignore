@@ -28,3 +28,8 @@ output
 resume_faangpath.tex
 test.py
 opencode.json
+
+# Local project and agent state
+AGENTS.md
+.pi
+.lavish
