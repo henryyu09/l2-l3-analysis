@@ -5,6 +5,7 @@ import { clampProfileWidth, type Display } from './display.ts'
 import { volatilityWindows, type Bars, type Indicators, type Sample } from './indicators.ts'
 import { auctionMarkers, chartOffsets, LargeTrades, markerAvailability, markerRowHeight, markerRowTop, markerRows, markerWidth,
   needsTail, outcomeMarkers, packMarkers, regimeMarkers, visibleWindow, type MarkerKind } from './markers.ts'
+import type { Range } from './loop.ts'
 import { overlayInk, overlayLegend, overlaySteps, type OverlaySeries } from './overlay.ts'
 import { CandlestickSeries, ColorType, createChart, type AutoscaleInfo, type Logical, type UTCTimestamp } from 'lightweight-charts'
 
@@ -13,6 +14,8 @@ const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid
 const regimeFill: Record<string, string> = { high: '#3023331a', mid: '#342f211a', low: '#2039311a' }
 const fallbackFill = '#8a9bb214', spanEdge = '#8a9bb266'
 const boundaryInk = { Open: '#41dac180', Settlement: '#eab86680', Close: '#ff807e80' } as const
+// The loop range shades the span that playback repeats, at the band alpha.
+const loopFill = '#c3a6ff1f', loopEdge = '#c3a6ff99'
 // The indicator layers keep one colour each, apart from the candle and band inks.
 const vwapInk = '#eab866', volatilityInk = '#a9baff'
 // The event marker classes keep one ink each, apart from the candle and band inks.
@@ -34,8 +37,8 @@ export type Selection = {
   source: 'spawn' | 'event' | 'time'
   ns: string
   event: null | { index: number; ns: string; action: string; side: string; price: number | null; size: number; order: string | null; flags: number }
-  spawn: null | { index: number; ns: string; side: Side; status: string; price: number; ahead: number; spread: number
-    bid: number; ask: number; regime: string | null; raw: (number | null)[]; calibrated: (number | null)[] }
+  spawn: null | { index: number; ns: string; side: Side; status: string; price: number | null; ahead: number | null; spread: number | null
+    bid: number | null; ask: number | null; regime: string | null; raw: (number | null)[]; calibrated: (number | null)[] }
 }
 export function linked(links: Links, panel: keyof Links, frame: Frame) {
   return links[panel] ? frame.selection : undefined
@@ -65,7 +68,7 @@ export type DayReport = {
   regimes: { named: [string, number][]; decisions: number; missing: number }
 }
 export type Frame = TransportFrame & {
-  version: number; reveal: boolean; prints: number
+  version: number; transientCursor: boolean; reveal: boolean; prints: number
   selection: Selection; firstEvent: number
   day: { dataset: string; symbol: string; date: string; begin: string; end: string; spawns: number; fills: number; toxic: number }
   regime: string | null; bid: Level[]; ask: Level[]; queue: Row[]
@@ -156,6 +159,7 @@ export function ladderHighlight(book: Pick<Frame, 'ask' | 'bid'>, selected?: Sel
   if (!selected) return
   if (selected.source === 'spawn' && selected.spawn) {
     const { side, price } = selected.spawn
+    if (price == null) return
     const levels = side === 'ASK' ? book.ask : book.bid
     return { side, price, outside: !levels.some(([px]) => px === price) }
   }
@@ -491,7 +495,8 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     // price axis therefore keeps naming the loaded day's prices.
     const steps = overlaySteps(lastOverlay, { base: (f.openPrice ?? 0) / 4,
       bars: chartOffsets(f.bars, startMs, limit) }, !!display.overlay)
-    if (!display.sessionBands && !display.regimeBands && !marks.length && !steps.length) {
+    const loop = lastLoop
+    if (!display.sessionBands && !display.regimeBands && !marks.length && !steps.length && !loop) {
       fit('overlay', undefined)
       return
     }
@@ -518,6 +523,18 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
         if (x == null || x > right + 1) continue
         c.fillStyle = boundaryInk[mark.kind]
         c.fillRect(Math.min(Math.round(x), Math.floor(right)), 0, 1, bottom)
+      }
+    }
+    // The loop range stays visible while the loop is off, so the marks that the
+    // transport set read as a span on the timeline that they came from.
+    if (loop) {
+      const from = timeToX(f.bars, loop.begin / 1e9, tail)
+      const to = timeToX(f.bars, loop.end / 1e9, tail)
+      if (from != null && to != null) {
+        const left = Math.max(0, from), stop = Math.min(right, to)
+        if (stop > left) { c.fillStyle = loopFill; c.fillRect(left, 0, stop - left, bottom) }
+        c.fillStyle = loopEdge
+        for (const x of [from, to]) if (x >= 0 && x <= right) c.fillRect(Math.round(x), 0, 1, bottom)
       }
     }
     if (marks.length) {
@@ -758,6 +775,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
   let lastIndicators: Indicators | undefined
   let lastSizes: LargeTrades | undefined
   let lastOverlay: OverlaySeries | undefined
+  let lastLoop: Range | undefined
   let hadTail = false, wickLinked = false
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (!previous || !lastDisplay) return
@@ -769,10 +787,11 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     drawProfile(previous, lastDisplay)
   })
   return {
-    draw(f: Frame, links: Links, display: Display, indicators?: Indicators, sizes?: LargeTrades, overlay?: OverlaySeries) {
+    draw(f: Frame, links: Links, display: Display, indicators?: Indicators, sizes?: LargeTrades, overlay?: OverlaySeries, loop?: Range) {
       lastIndicators = indicators
       lastSizes = sizes
       lastOverlay = overlay
+      lastLoop = loop
       if (previous?.interval !== f.interval) {
         const format = (time: unknown) => clock(Math.round(Number(time)*1000)).slice(0, f.interval === 100 ? 10 : 8)
         chart.applyOptions({ localization: { timeFormatter: format }, timeScale: { tickMarkFormatter: format, tickMarkMaxCharacterLength: f.interval === 100 ? 13 : 10 } })
@@ -831,6 +850,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       lastIndicators = undefined
       lastSizes = undefined
       lastOverlay = undefined
+      lastLoop = undefined
       chart.remove()
     },
   }

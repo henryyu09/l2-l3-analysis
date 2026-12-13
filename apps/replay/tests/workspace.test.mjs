@@ -176,3 +176,18 @@ test('restore and re-save only the five panel links', () => {
   assert.deepEqual(JSON.parse(localStorage.getItem(k)).links, snapshot.links)
 })
 
+test('a transient frame keeps the stored day cursor through saves and a workspace reload', () => {
+  const store = workspaceStore()
+  store.saveFrame(day, snapshot, frame)
+  const wrapped = { ...frame, transientCursor: true, playing: false, version: 13,
+    selection: { ns: '1741708800999999999', source: 'time' } }
+  store.saveFrame(day, { ...snapshot, inspect: true }, wrapped)
+  assert.deepEqual(workspaceStore().load(day), { ...snapshot, inspect: true })
+  const other = 'esu24:2025-03-11'
+  workspaceStore().saveFrame(other, defaults, { ...wrapped, transientCursor: false })
+  assert.deepEqual(workspaceStore().load(other).cursor, cursor(wrapped))
+  assert.deepEqual(workspaceStore().load(day).cursor, snapshot.cursor)
+  store.saveFrame(day, snapshot, { ...wrapped, transientCursor: false })
+  assert.deepEqual(workspaceStore().load(day).cursor, cursor(wrapped))
+})
+

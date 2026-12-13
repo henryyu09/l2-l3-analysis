@@ -40,7 +40,7 @@ function trusted(event) {
 
 const dayId = /^[a-z0-9_-]+:\d{4}-\d{2}-\d{2}$/
 const isoDay = /^\d{4}-\d{2}-\d{2}$/
-const actions = ['play', 'event', 'spawn', 'speed', 'seek', 'reveal', 'session', 'select', 'display']
+const actions = ['play', 'event', 'spawn', 'speed', 'seek', 'move', 'loop', 'reveal', 'session', 'select', 'display']
 // The open dialog authorizes the bundle files of one pick. The sidecar then
 // reads the days, the datasets and the duplicate state of those files, and an
 // import accepts a day only from that pick, including a retry of the same one.

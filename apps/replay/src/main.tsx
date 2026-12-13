@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
 import { create } from 'zustand'
 import { plots, pick, scrubPreviewMs, type Frame, type Links, type Target } from './plots'
+import { check, noLoop, type Loop } from './loop'
 import { Indicators, volatilityWindows } from './indicators'
 import { LargeTrades, markerAvailability, markerRows, markerStripHeight } from './markers'
 import { Inspector, Tape } from './Details'
-import { Transport, type Action } from './Transport'
-import { controlQueue, cursor, datasets, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
+import { Transport, type Action, type DayCommand } from './Transport'
+import { controlQueue, datasets, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
 import { formatBytes, type CacheAction, type CacheReport, type CoverageReport } from './cache'
 import { CacheManager } from './CacheManager'
 import { useImportWizard } from './ImportWizard'
@@ -38,7 +39,8 @@ declare global {
       inventory(): Promise<{ model: string | null; days: Day[] }>
       load(request: { day: string; cursor?: Cursor }): Promise<void>
       cancel(): Promise<void>
-      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean, number]): Promise<number>
+      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | null
+        | DayCommand | [number, number, boolean, boolean, number]): Promise<number>
       prints(): Promise<{ day: string | null; open: number; data: ArrayBuffer | Uint8Array }>
       overlay(day: string): Promise<OverlaySeries>
       subscribe(listener: (json: string) => void): () => void
@@ -69,7 +71,8 @@ let lastSave = 0
 function save() {
   const { frame, ...view } = usePlayback.getState()
   if (!frame) return
-  store.save(`${frame.day.dataset}:${frame.day.date}`, { ...view, cursor: cursor(frame) })
+  const id = `${frame.day.dataset}:${frame.day.date}`
+  store.saveFrame(id, view, frame)
   lastSave = performance.now()
 }
 usePlayback.subscribe((next, prev) => {
@@ -78,11 +81,6 @@ usePlayback.subscribe((next, prev) => {
 })
 window.addEventListener('beforeunload', save)
 
-function Controls({ onHelp }: { onHelp(): void }) {
-  const { frame, bookmarks } = usePlayback()
-  return frame && <Transport frame={frame} control={control} bookmarks={bookmarks} onHelp={onHelp}
-    save={bookmarks => usePlayback.setState({ bookmarks })} />
-}
 const controls = controlQueue(window.replay.control, error => usePlayback.setState({ error }))
 const { control } = controls
 
@@ -91,10 +89,16 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
   day: Day; days: Day[]; model: string | null; sidecar: string; job?: Job
   run(operation: Operation): Promise<boolean>; retryNow(): Promise<boolean>; home(): void; browse(): void
 }) {
-  const { frame, error, links, inspect, tab, retry } = usePlayback()
+  const { frame, error, links, inspect, tab, retry, bookmarks } = usePlayback()
   const { reveal, regime } = frame ?? {}
   const [leaving, setLeaving] = useState(false)
   const [report, setReport] = useState(false)
+  // The loop range is transient: it belongs to this mounted day, so a day change
+  // clears it and nothing about it reaches the saved workspace.
+  const [loop, setLoop] = useState<Loop>(noLoop)
+  const bounds = frame && (frame.sessionOnly ? frame.coverage : frame.stream)
+  const checked = bounds && check(loop, [Math.round(bounds[0]*1e9), Math.round(bounds[1]*1e9)])
+  const range = checked?.range
   // One rail state keeps the report and the Inspector exclusive, so a click on
   // either header button switches the panel instead of changing a hidden
   // preference, and one redraw follows every visibility change.
@@ -113,6 +117,7 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
     }
   }
   const linksRef = useRef(links)
+  const rangeRef = useRef(range)
   const key = `replay:display:v1:${day.id}`
   const [display, setDisplay] = useState(() => loadDisplay(key))
   const displayRef = useRef(display)
@@ -155,8 +160,14 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
   useEffect(() => {
     displayRef.current = display
     linksRef.current = links
+    rangeRef.current = range
     window.dispatchEvent(new Event('resize'))
-  }, [links, rail, display, picked])
+  }, [links, rail, display, picked, range?.begin, range?.end])
+  // A job owns the sidecar for its duration, so a loop that is playing stops
+  // instead of piling seeks onto the load, cancel or retry path of that job.
+  useEffect(() => {
+    if (job) setLoop(current => current.active ? { ...current, active: false } : current)
+  }, [job])
   useEffect(() => {
     const view = plots(second => { if (linksRef.current.wick) seek(second) },
       // A marker names an exact instant in nanoseconds from the session open and
@@ -225,7 +236,7 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
       }
       if (!indicators && !asking && !failed && (display.vwap || display.volatility || display.largeTrades)) load(toggles)
       syncOverlay()
-      view.draw(latest, linksRef.current, display, indicators, sizes, overlay)
+      view.draw(latest, linksRef.current, display, indicators, sizes, overlay, rangeRef.current)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
     const off = window.replay.subscribe(json => {
@@ -312,7 +323,8 @@ function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse
       : rail === 'inspector' && (frame ? <Inspector frame={frame} probability={display.probability} tab={tab} setTab={tab => usePlayback.setState({ tab })}/> : <section className="inspector"/>)}
     <StatusBar frame={frame} day={day} model={model} sidecar={sidecar} job={job}
       retry={retry} run={run} retryNow={retryNow} onHelp={openHelp}/>
-    <Controls onHelp={openHelp}/>
+    {frame && checked && <Transport frame={frame} control={control} bookmarks={bookmarks} onHelp={openHelp}
+      loop={loop} checked={checked} setLoop={setLoop} busy={!!job} save={bookmarks => usePlayback.setState({ bookmarks })} />}
     <HelpDialog dialog={help}/>
   </main>
 }

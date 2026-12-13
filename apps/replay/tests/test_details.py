@@ -140,10 +140,11 @@ def test_marker_selects_the_archive_print_or_side_less_auction_among_simultaneou
     r.trades = np.array([0, 2, 3, 4])
     r.data = pl.DataFrame({'side': list('BBBNAB')})
     selected = []
-    r.seek = lambda now, stop: selected.append((now, stop))
+    # A marker names its own instant, so it never asks the seek to wrap a loop.
+    r.seek = lambda now, stop, wrap=True: selected.append((now, stop, wrap))
     r.command('select', dict(at=3, kind='large', print=1))
     r.command('select', dict(at=3, kind='auction'))
-    assert selected == [(3, 3), (3, 4)]
+    assert selected == [(3, 3, False), (3, 4, False)]
     for index in (None, -1, True, 0, 4):
         with pytest.raises(ValueError):
             r.command('select', dict(at=3, kind='large', print=index))

@@ -264,6 +264,34 @@ A failed slice export shows its error in the status strip, and **Retry** runs th
   **Home / End** seek to the active bounds.
   **?** opens Help.
   Shortcuts do not apply in text fields or dialogs.
+- **Set A** and **Set B** mark the loop range at the cursor.
+  A chart click, the scrubber or a jump places the cursor first.
+  `[` and `]` mark the same two ends from the keyboard.
+  The transport shows the range as both cursor times and their span, and the wick chart shades the span between them.
+  The marks stay visible while the loop is off.
+  A range whose start is at or after its end cannot loop, and neither can a range that leaves the active bounds.
+  The transport states the reason and turns the loop off.
+- **Loop** replays the marked range at the current speed.
+  When playback reaches or crosses B, the clock publishes A instead, even at Max or when B is the session end.
+  If you start playback at or past B, or enable the loop there during playback, the first frame shows A.
+  A chart click, a jump, a scrub or a marker keeps its own instant, so the loop constrains playback alone.
+  **L** toggles the loop.
+  Leaving the loop leaves the cursor where it is.
+  A day change clears the marks.
+  Loop motion does not replace the saved cursor, even after you turn the loop off or start a job.
+  Manual navigation or the next ordinary playback advance can replace it.
+  A job that starts stops the loop, and the transport holds the range and bar commands until that job settles.
+- **Bar ‹ / Bar ›** step one bar of the active wick interval, forward or back.
+  `,` and `.` step the same way from the keyboard.
+  A step lands on the interval boundary in its direction and uses the active interval, so a change of interval changes the step.
+  The boundary is exact, so a step never carries the sub-millisecond remainder of the cursor that it started from.
+  A step keeps the speed and does not start a paused clock.
+  If a step reaches the final event at the session end, playback stops.
+  Without a loop range, a step past the session bounds clamps to the bound.
+  With a loop range, a step that leaves the range re-enters at its other end.
+  A step keeps a pinned spawn while that spawn stays inside the active bounds, so the Inspector keeps the row that it shows.
+  A pinned row that the playhead has not reached reads Pending.
+  A pinned row that the rolling 24-decision window has released shows its stored row and its observed outcome.
 - Choose 0.1×, 0.25×, 0.5×, 1×, 2×, 5×, 10× or **Max**.
   Max processes consecutive batches of 256 rows for 80% of each 30 fps frame period and reserves the rest for frame delivery.
   Its simulated speed varies with tick density and available CPU time.

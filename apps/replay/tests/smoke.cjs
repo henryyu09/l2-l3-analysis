@@ -56,6 +56,9 @@ const bundle = '/tmp/replay-smoke-day.dbn.zst'
 let current = null, copied, saved, inventoryReads = 0, cacheRunning = 0, cacheError = null
 const output = path.join(dir, 'slice.json')
 let truncate = false, failCoverage = true, importReports = 0
+// The job that the transport gate waits on runs longer than the one that the
+// cache manager tests use, so a key press lands inside it.
+let cacheDelay = 800
 dialog.showSaveDialog = async (_, options) => {
   saved = options.defaultPath
   return saved.endsWith('-slice.json') ? { canceled: false, filePath: output } : { canceled: true }
@@ -84,7 +87,7 @@ global.fetch = async (url, options) => {
       if (options?.method === 'POST') {
         const body = JSON.parse(options.body)
         cacheActions.push(body)
-        cacheRunning = Date.now() + 800
+        cacheRunning = Date.now() + cacheDelay
         cacheError = cacheFails.shift() ?? null
         // A failed job changes nothing and reports through the retry operation.
         if (cacheError) return Response.json({})
@@ -142,6 +145,18 @@ app.once('browser-window-created', (_, win) => {
   win.loadFile = async () => {
     await win.loadURL(require('node:url').pathToFileURL(path.join(dir, 'dist/index.html')).href)
     const run = fn => win.webContents.executeJavaScript(`(${fn})()`)
+    const press = text => win.webContents.executeJavaScript(`(() => {
+      const button = [...document.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(text)} || b.getAttribute('aria-label') === ${JSON.stringify(text)})
+      if (!button) throw Error('Missing button ' + ${JSON.stringify(text)})
+      button.click()
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(button.textContent))))
+    })()`)
+    // The mocked sidecar reports one clock value, so every loop phase hands the
+    // renderer its own frame and lets that frame settle before the next press.
+    const frameAt = async (ms, time, playing = true) => {
+      win.webContents.send('frame', JSON.stringify({ ...frame, playing, ms, time }))
+      await new Promise(resolve => setTimeout(resolve, 120))
+    }
     try {
       assert.equal((await run(() => window.replay.status())).current, null)
       await run(async () => {
@@ -167,6 +182,19 @@ app.once('browser-window-created', (_, win) => {
           !key('ArrowRight') || !key('ArrowLeft', document.body, { shiftKey: true }) || !key('?') ||
           !document.querySelector('.help[open]') || key(' ')) throw Error('Keyboard dispatch failed')
         document.querySelector('.help').close()
+        // The loop keys mark the range at the cursor, and two marks at one
+        // cursor cannot loop, so the transport states why it refused.
+        if (!key('[') || !key(']') || !key('l')) throw Error('Loop keys failed')
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+        const refused = document.querySelector('.transport.loop [role=alert]')
+        if (!refused || !/before its end/.test(refused.textContent)) throw Error('Loop refusal missing')
+        const loopButtons = [...document.querySelectorAll('.transport.loop button, [aria-label="Previous bar"], [aria-label="Next bar"]')]
+          .map(b => [b.textContent, b.getAttribute('aria-label') || b.textContent, b.getClientRects().length > 0])
+        if (JSON.stringify(loopButtons) !== JSON.stringify([
+          ['‹', 'Previous bar', true], ['Bar ›', 'Next bar', true],
+          ['Set A', 'Set A', true], ['Set B', 'Set B', true], ['Loop', 'Loop', true]])) {
+          throw Error('Loop controls: ' + JSON.stringify(loopButtons))
+        }
         button('Copy link').click()
         await wait(() => document.body.innerText.includes('Copy failed'))
         button('CSV').click()
@@ -190,17 +218,56 @@ app.once('browser-window-created', (_, win) => {
         }
       })
       assert.deepEqual(imports, [{ days: [{ path: bundle, day: '2025-03-11' }] }])
-      assert.deepEqual(commands.filter(c => c.action !== 'display'), [{ action: 'event', value: 1 }, { action: 'spawn', value: -1 }])
+      assert.deepEqual(commands.filter(c => !['display', 'move', 'loop'].includes(c.action)),
+        [{ action: 'event', value: 1 }, { action: 'spawn', value: -1 }])
+      // A mounted transport sends its empty range to the clock once.
+      assert.deepEqual(commands.filter(c => c.action === 'loop'), [{ action: 'loop', value: { day: day.id, value: null } }])
+      // The range travels to the sidecar clock, which owns the wrap before it
+      // publishes a frame, so the renderer never asks for one of its own.
+      await frameAt(frame.ms + 1000, 1, false)
+      await press('Set B')
+      await press('Loop')
+      assert.match(await run(() => document.querySelector('.transport.loop .font-mono').textContent),
+        /^A \d\d:\d\d:\d\d\.123 → B \d\d:\d\d:\d\d\.123 UTC · 1\.000 s$/)
+      assert.equal(await run(() => document.querySelector('.transport.loop button[aria-pressed=true]').textContent), 'Loop')
+      assert.equal(await run(() => !!document.querySelector('.transport.loop [role=alert]')), false)
+      assert.deepEqual(commands.filter(c => c.action === 'loop').at(-1),
+        { action: 'loop', value: { day: day.id, value: [0, 1, true] } })
+      const moved = () => commands.filter(c => c.action === 'move')
+      const savedPosition = () => run(() => JSON.parse(localStorage.getItem('replay:workspace:v1:bear:2025-03-11')).cursor.ns)
+      const transient = async version => {
+        win.webContents.send('frame', JSON.stringify({ ...frame, version, transientCursor: true,
+          selection: { ns: '1741699200000000001', source: 'time' } }))
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      await transient(2)
+      await press('Loop')
+      await transient(3)
+      assert.equal(await savedPosition(), frame.selection.ns)
+      await run(() => { window.dispatchEvent(new Event('beforeunload')) })
+      assert.equal(await savedPosition(), frame.selection.ns)
+      assert.equal(moved().length, 0)
+      // One forward step from 1.234567890 s lands on the exact two-second boundary.
+      await frameAt(frame.ms + 2000, 2, false)
+      await press('Set B')
+      await frameAt(frame.ms + 1234, 1.23456789, false)
+      await press('Next bar')
+      assert.deepEqual(moved().at(-1), { action: 'move', value: { day: day.id, value: 2 } })
+      await frameAt(frame.ms + 2000, 2, false)
+      await press('Previous bar')
+      assert.deepEqual(moved().at(-1), { action: 'move', value: { day: day.id, value: 1 } })
       assert.equal(copied, 'esreplay://bear:2025-03-11?ns=1741699200123456789')
       const ns = '1741699200123456790'
       const event = { index: 2, ns, action: 'T', side: 'B', price: 22450, size: 2, order: null, flags: 128 }
-      win.webContents.send('frame', JSON.stringify({ ...frame, selection: { source: 'event', ns, event } }))
+      win.webContents.send('frame', JSON.stringify({ ...frame, version: 4, selection: { source: 'event', ns, event } }))
       await run(async () => {
         while (!document.querySelector('[aria-label="Export event as CSV"]')) await new Promise(requestAnimationFrame)
         document.querySelector('.status .info button').click()
         while (document.querySelector('.status .info button, .status [role=status]')) await new Promise(requestAnimationFrame)
       })
       assert.match(saved, /123456790-event\.csv$/)
+      await press('Loop')
+      await transient(5)
       // Retry outside the closed wizard must restore the selection and show the new report.
       await run(async () => {
         const wait = async check => {
@@ -225,6 +292,8 @@ app.once('browser-window-created', (_, win) => {
         wizard.close()
       })
       assert.equal(importReports, 2)
+      await transient(6)
+      assert.equal(await savedPosition(), ns)
       assert.deepEqual(imports[2], imports[1])
       // The session report reads the frame, and its slice export meets the bridge,
       // the request filters and the serializer in one pass.
@@ -650,8 +719,71 @@ app.once('browser-window-created', (_, win) => {
         }
       })
       assert.equal(await run(() => window.openDate('2025-03-11')), true, 'reload must restore carry')
+      await run(async () => {
+        for (let i = 0; i < 180 && !document.querySelector('.transport.loop button'); i++) {
+          await new Promise(requestAnimationFrame)
+        }
+      })
+      // A job owns the sidecar: the loop turns off, the range and bar controls
+      // disable, and their keys cannot queue a command onto the running job.
+      await frameAt(frame.ms, 0, false)
+      await press('Set A')
+      await frameAt(frame.ms + 1000, 1, false)
+      await press('Set B')
+      await press('Loop')
+      assert.equal(await run(() => document.querySelector('.transport.loop button[aria-pressed=true]').textContent), 'Loop')
+      const steps = moved().length
+      cacheDelay = 2500
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 360; i++) {
+            if (check()) return
+            await new Promise(requestAnimationFrame)
+          }
+          throw Error(document.body.innerText)
+        }
+        const manager = () => document.querySelector('dialog.cache[open]')
+        const rows = () => [...manager().querySelectorAll('tbody tr:not(.group)')]
+        const controls = () => [...document.querySelectorAll(
+          '.transport.loop button, [aria-label="Previous bar"], [aria-label="Next bar"]')]
+        const busy = () => controls().length === 5 && controls().every(button => button.disabled) &&
+          !document.querySelector('.transport.loop button[aria-pressed=true]')
+        ;[...document.querySelectorAll('header button')].find(b => b.textContent === 'Cache').click()
+        await wait(() => manager() && rows().length === 2)
+        rows()[0].querySelector('[aria-label^="Rebuild the derived cache"]').click()
+        await wait(() => manager().innerText.includes('replace'))
+        ;[...manager().querySelectorAll('.confirm button')].find(b => b.textContent === 'Rebuild day').click()
+        await wait(busy)
+        // The manager closes so the keys reach the transport, which still gates them.
+        manager().close()
+        await new Promise(resolve => setTimeout(resolve, 50))
+        if (!busy()) throw Error('the loop stayed live during a job')
+        for (const key of ['[', ']', 'l', '.', ',']) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        }
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (!busy()) throw Error('the job ended before the keys landed')
+        await wait(() => controls().some(button => !button.disabled))
+      })
+      assert.equal(moved().length, steps, 'a key queued a move onto the job: ' + JSON.stringify(moved()))
+      assert.deepEqual(commands.filter(c => c.action === 'loop').at(-1),
+        { action: 'loop', value: { day: day.id, value: [0, 1, false] } })
+      await transient(7)
+      assert.equal(await savedPosition(), frame.selection.ns)
+      cacheDelay = 800
+      // A day change clears the transient range: the next day opens with none.
+      await press('Loop')
       await run(() => [...document.querySelectorAll('button')].find(b => b.textContent === 'Open a day').click())
       assert.equal(await run(() => window.openDate('2025-03-10')), false, 'carry leaked to another day')
+      assert.deepEqual(await run(async () => {
+        for (let i = 0; i < 180; i++) {
+          const label = document.querySelector('.transport.loop .font-mono')
+          if (label) return [label.textContent, !!document.querySelector('.transport.loop button[aria-pressed=true]')]
+          await new Promise(requestAnimationFrame)
+        }
+        throw Error(document.body.innerText)
+      }), ['No range', false], 'a day change kept the loop range')
+      assert.equal(await savedPosition(), frame.selection.ns)
       console.log('Replay smoke passed')
     } catch (error) {
       console.error(error)

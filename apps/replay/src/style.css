@@ -6,7 +6,7 @@
 }
 :root { color-scheme: dark; font: 13px -apple-system, system-ui, sans-serif; background: #0a0e14; color: #dae5f5; font-variant-numeric: tabular-nums; }
 body { margin: 0; user-select: none; overflow: hidden; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 18%) minmax(285px, 22%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 26px 86px; height: 100vh; padding: 6px 10px; gap: 7px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 18%) minmax(285px, 22%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 26px 112px; height: 100vh; padding: 6px 10px; gap: 7px; }
 main.expanded { grid-template-columns: minmax(0,1fr) max(190px,15%) max(280px,21%) max(252px,18%); }
 .inspector { grid-area: 2 / 4 / 5 / 5; overflow-y: auto; }
 .inspector .tabs, .filters { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px; }
@@ -103,6 +103,9 @@ footer { display: grid; align-content: center; gap: 8px; }
 .scrubber div { position: relative; margin: 0 8px; }
 .scrubber i { position: absolute; width: 2px; height: 7px; background: #95a5bd; }
 .scrubber .Bookmark { background: #eab866; height: 10px; }
+.scrubber .LoopRange { top: 0; height: 3px; background: #c3a6ff59; }
+.scrubber .Loop { background: #c3a6ff; height: 11px; }
+.loop button { height: 28px; }
 dialog.popup { margin: auto; width: 460px; height: fit-content; max-height: 80vh; border: 1px solid #37475d; border-radius: 10px; }
 .popup form { display: grid; gap: 12px; }
 .popup input { background: #151e2b; border: 1px solid #37475d; border-radius: 5px; padding: 10px; cursor: text; }

@@ -714,6 +714,13 @@ def fill_p(row, series):
 
 
 class Replay:
+    # A loop that the transport marks: the two session instants that playback
+    # repeats, or None, and whether it repeats them now. The class defaults keep
+    # a bare Replay usable where no transport ever marks a range.
+    loop = None
+    looping = False
+    transient_cursor = False
+
     def __init__(self, session, progress, cursor=None, sessions=()):
         self.start, self.end = session.start, session.end
         # The day keeps its own session and the discovered sessions, so an
@@ -792,6 +799,7 @@ class Replay:
         self.bounds = self.stream
         self.limit = len(self.ts)
         self.session_only = self.playing = self.reveal = False
+        self.loop, self.looping = None, False
         self.speed = 1
         self.index = -1
         midnight = self.end - self.end % (86400 * NS)
@@ -805,6 +813,29 @@ class Replay:
         self.session_only = bool(session_only)
         self.bounds = self.coverage if self.session_only else self.stream
         self.limit = int(self.ts.searchsorted(self.bounds[1], side='right'))
+        if self.loop and not self.bounds[0] <= self.loop[0] < self.loop[1] <= self.bounds[1]:
+            self.loop, self.looping = None, False
+
+    def set_loop(self, value):
+        if value is None:
+            self.loop, self.looping = None, False
+            return
+        if (not isinstance(value, (list, tuple)) or len(value) != 3 or type(value[2]) is not bool
+                or not all(type(edge) in (int, float) for edge in value[:2])
+                or not 0 <= value[0] < value[1] <= 86400):
+            raise ValueError('Invalid loop')
+        begin, end = (self.start + round(edge * NS) for edge in value[:2])
+        if not self.bounds[0] <= begin < end <= self.bounds[1]:
+            self.loop, self.looping = None, False
+            return
+        self.loop, self.looping = (begin, end), value[2]
+        if self.playing:
+            self.restart_loop()
+
+    def restart_loop(self):
+        if self.looping and self.now >= self.loop[1]:
+            self.seek(self.loop[0], wrap=False)
+            self.transient_cursor = True
 
     def resume(self, cursor):
         self.playing = self.reveal = False
@@ -816,19 +847,27 @@ class Replay:
         i = cursor['event']
         # A timestamp alone loses the exact row within a group of simultaneous ticks.
         exact = type(i) is int and 0 <= i < self.limit and self.ts[i] == now == saved
-        self.seek(now, i+1 if exact else None)
+        self.seek(now, i+1 if exact else None, wrap=False)
         if exact and cursor['source'] == 'time':
             self.source = 'time'
         pin = cursor['pin']
         if pin and saved == now:
             j, side = pin['index'], pin['side']
-            if (type(j) is int and max(0, self.next_spawn-HISTORY) <= j < self.next_spawn
+            # A saved pin is restored from its stored identity, so the window
+            # that the live labels roll through never decides it.
+            if (type(j) is int and 0 <= j < len(self.spawns)
                     and side in self.sides and str(self.spawns[j]) == pin['ns']
                     and self.bounds[0] <= self.spawns[j] <= now):
                 self.pinned = j, side
                 self.source = 'event' if cursor['source'] == 'event' else 'spawn'
 
-    def seek(self, now, stop=None):
+    def seek(self, now, stop=None, wrap=True):
+        # Resolve clock crossings before replaying rows. Explicit seeks keep their target.
+        if wrap and (self.looping or self.transient_cursor) and self.playing:
+            if self.looping and now >= self.loop[1]:
+                now, stop = self.loop[0], None
+            if self.looping or now != self.now or (stop is not None and stop != self.index):
+                self.transient_cursor = self.looping
         source = 'time' if stop is None else 'event'
         if stop is None:
             stop = int(self.ts.searchsorted(now, side='right'))
@@ -864,7 +903,10 @@ class Replay:
                                         [[0, label.total_queue_depth_ahead, i]]))
                 self.next_spawn += 1
         self.index, self.now = stop, now
-        if self.pinned and not past - HISTORY <= self.pinned[0] < past:
+        # A moved cursor keeps the pinned decision while that decision stays in
+        # the active bounds, so a bar step or a wrap never drops the row that the
+        # Inspector shows, even after the rolling window has released it.
+        if self.pinned and not self.bounds[0] <= self.spawns[self.pinned[0]] <= self.bounds[1]:
             self.pinned = None
         if not self.pinned:
             self.source = source
@@ -878,7 +920,12 @@ class Replay:
         # Spend the frame budget on consecutive MBO rows, not simulated seconds.
         while self.index < self.limit:
             stop = min(self.limit, self.index + 256)
-            self.seek(int(self.ts[stop-1]), stop)
+            target = int(self.ts[stop-1])
+            self.seek(target, stop)
+            # The batch that crossed a playing loop's end is spent, so the frame
+            # that follows it starts at the range start.
+            if self.now < target:
+                break
             if monotonic() >= deadline:
                 break
 
@@ -905,8 +952,9 @@ class Replay:
         else:
             row = instant_row(self.ts, self.trades, now, int(self.ts.searchsorted(now, side='right')))
         self.pinned = None
-        # One seek covers both shapes, so a marker never rebuilds the book twice.
-        self.seek(now, row + 1 if row is not None else None)
+        # One seek covers both shapes, so a marker never rebuilds the book twice,
+        # and the marker is the instant that the user asked for.
+        self.seek(now, row + 1 if row is not None else None, wrap=False)
 
     def command(self, action, value=None):
         if action == 'select':
@@ -922,7 +970,7 @@ class Replay:
                                   or self.ts[i] > self.spawns[j] + NS):
                 raise ValueError('Invalid spawn')
             self.pinned = None if j is None else (j, side)
-            self.seek(int(self.ts[i]), i+1)
+            self.seek(int(self.ts[i]), i+1, wrap=False)
             # A queue trace selects a tick but keeps its parent spawn in the Inspector.
             if self.pinned:
                 self.source = 'event' if value.get('source') == 'event' else 'spawn'
@@ -942,6 +990,8 @@ class Replay:
             self.volume_profile = profile
             self.profile_rows = profile_rows
         elif action == 'play':
+            if value:
+                self.restart_loop()
             self.playing = bool(value) and self.index < self.limit
         elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
             self.speed = value
@@ -951,10 +1001,17 @@ class Replay:
             self.set_range(value)
             target = self.clamp(self.now)
             if target != self.now or self.index >= self.limit:
-                self.seek(target)
+                self.seek(target, wrap=False)
         elif action == 'seek' and 0 <= value <= 86400:
             self.pinned = None
-            self.seek(self.clamp(self.start + round(value * NS)))
+            self.seek(self.clamp(self.start + round(value * NS)), wrap=False)
+        elif action == 'move' and 0 <= value <= 86400:
+            # A bar step moves the playhead and keeps the pinned spawn, so a
+            # linked panel keeps the row that it shows. The pin survives the
+            # history window too, and only leaves the active bounds.
+            self.seek(self.clamp(self.start + round(value * NS)), wrap=False)
+        elif action == 'loop':
+            self.set_loop(value)
         elif action in ('event', 'spawn'):
             self.pinned = None
             self.source = 'event'
@@ -990,15 +1047,55 @@ class Replay:
         _, label, fill, toxic, _ = item
         return outcome(label, fill, toxic, self.now, int(self.ts[self.index-1]), self.reveal)
 
-    def spawn_detail(self):
-        if not self.next_spawn:
+    def spawn_item(self, j, side):
+        """The live label of one decision while the rolling window still holds it."""
+        first = self.next_spawn - len(self.labels)//2
+        if not first <= j < self.next_spawn:
             return None
-        j, side = self.pinned or (self.next_spawn-1, 'BID')
+        return self.labels[2*(j-first) + int(side == 'ASK')]
+
+    def dropped(self, j, side):
+        """The observed outcome of a decision that the rolling window released.
+
+        The stored flags name the class, and the decision's own horizons still
+        gate it, so a released decision never states its adverse class early.
+        """
         row = self.sides[side].row(j, named=True)
-        item = self.labels[2*(j-self.next_spawn) + int(side == 'ASK')]
+        ts = int(row['timestamp_ns'])
+        filled, toxic = row['filled_1000000000ns'], row['toxic_1000000000ns']
+        last = int(self.ts[self.index-1]) if self.index else int(self.start)
+        if last < ts + NS:
+            return 'Open'
+        if filled is None:
+            return 'Unknown'
+        if not filled:
+            return 'Expired'
+        if toxic is None:
+            return 'Unknown'
+        if not self.reveal and last < ts + 2*NS:
+            return 'Filled'
+        return 'Toxic' if toxic else 'Benign'
+
+    def spawn_detail(self):
+        if self.pinned:
+            j, side = self.pinned
+        elif self.next_spawn:
+            j, side = self.next_spawn-1, 'BID'
+        else:
+            return None
+        row = self.sides[side].row(j, named=True)
         classes = ('p_no_fill', 'p_benign', 'p_toxic')
-        return dict(index=j, ns=str(row['timestamp_ns']), side=side, status=self.status(item),
-                    price=row[side.lower()+'_px_00'], ahead=item[1].total_queue_depth_ahead,
+        # A pinned decision that the playhead has not reached states its identity
+        # alone, because its price and its outcome are still in the future.
+        if j >= self.next_spawn:
+            return dict(index=j, ns=str(row['timestamp_ns']), side=side, status='Pending', price=None,
+                        ahead=None, spread=None, bid=None, ask=None, regime=None,
+                        raw=[None, None, None], calibrated=[None, None, None])
+        item = self.spawn_item(j, side)
+        return dict(index=j, ns=str(row['timestamp_ns']), side=side,
+                    status=self.status(item) if item else self.dropped(j, side),
+                    price=row[side.lower()+'_px_00'],
+                    ahead=None if item is None else item[1].total_queue_depth_ahead,
                     spread=row['spread_tq'], bid=row['bid_sz_00'], ask=row['ask_sz_00'], regime=row['regime'],
                     raw=[row['raw_'+k] for k in classes], calibrated=[row[k] for k in classes])
 
@@ -1191,7 +1288,14 @@ class Clock:
 
     def control(self, command):
         with self.changed:
-            self.day.command(**command)
+            action, value = command['action'], command.get('value')
+            if action in ('loop', 'move'):
+                if not isinstance(value, dict) or 'value' not in value or value.get('day') != self.day.identity['id']:
+                    raise ValueError('Replay day changed')
+                value = value['value']
+            self.day.command(action, value)
+            if action in ('seek', 'move', 'event', 'spawn', 'select'):
+                self.day.transient_cursor = False
             self.anchor = monotonic()
             self.version += 1
             self.changed.notify_all()
@@ -1217,7 +1321,7 @@ class Clock:
                                 self.day.seek(self.day.clamp(self.day.now+delta))
                         self.anchor = now
                     seen = self.version
-                    frame = dict(version=seen, **self.day.frame())
+                    frame = dict(version=seen, transientCursor=self.day.transient_cursor, **self.day.frame())
                     data = b'data: ' + json.dumps(frame, separators=(',', ':')).encode() + b'\n\n'
                 else:
                     data = b': heartbeat\n\n'

@@ -82,6 +82,11 @@ export function workspaceStore() {
         ? { recent: data.recent.slice(0, 10), favorites: data.favorites } : { recent: [], favorites: [] }
     },
     organize(library: Library) { write(key, library) },
+    saveFrame(id: string, view: View, frame: Frame) {
+      // A pause, job or loop clear can publish the same transient position at a new version.
+      const held = frame.transientCursor ? this.load(id)?.cursor : undefined
+      this.save(id, { ...view, cursor: held ?? cursor(frame) })
+    },
     save(id: string, { cursor, inspect, tab, links, bookmarks }: Snapshot) {
       write(`${key}:${id}`, { cursor, inspect, tab, links,
         bookmarks: bookmarks.map(({ time, id, name, note }) => ({ id, name, note, timeNs: Math.round(time * 1e9) })) })
