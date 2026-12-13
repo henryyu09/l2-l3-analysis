@@ -9,6 +9,7 @@ type Row = [Side, number, number, number, number, string, [number, number, numbe
 export type Target = { event: number; spawn?: number; side?: Side; source?: 'event' }
 export type Links = Record<'wick' | 'ladder' | 'tape' | 'queue' | 'probabilities', boolean>
 type Selection = {
+  pinned: boolean
   source: 'spawn' | 'event' | 'time'
   ns: string
   event: null | { index: number; ns: string; action: string; side: string; price: number | null; size: number; order: string | null; flags: number }

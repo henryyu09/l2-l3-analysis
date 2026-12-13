@@ -58,6 +58,7 @@ async function start() {
   ipcMain.handle('control', async (_, action, value) => {
     const result = await request('/control', { method: 'POST', body: JSON.stringify({ action, value }) })
     if (!result.ok) throw new Error(`Command failed: ${result.status}`)
+    return result.json()
   })
   ipcMain.on('unsubscribe', () => stream?.abort())
   ipcMain.on('subscribe', () => {

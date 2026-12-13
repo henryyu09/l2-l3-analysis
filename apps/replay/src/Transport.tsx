@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { bookmarkTargets, clamp, parseTime, type Bookmark } from './navigation'
 import { clock, scrubPreviewMs, type TransportFrame } from './plots'
+import { speeds, bookmarkLimit } from './workspace'
 
 export type Action = 'play' | 'event' | 'spawn' | 'speed' | 'seek' | 'reveal' | 'session'
-const speeds = [.1, .25, .5, 1, 2, 5, 10, 'max'] as const
 
 type Props = {
   frame: TransportFrame; bookmarks: Bookmark[]; save(bookmarks: Bookmark[]): void
@@ -19,6 +19,8 @@ export function Transport({ frame, bookmarks, save, control }: Props) {
   const go = useRef<HTMLDialogElement>(null)
   const marks = useRef<HTMLDialogElement>(null)
   const [marked, setMarked] = useState(time)
+  const [editing, setEditing] = useState<Bookmark>()
+  const full = !editing && bookmarks.length >= bookmarkLimit
   const start = scrubPreviewMs(ms, time, 0)
   const stamp = (t: number) => start + Math.floor(Math.round(t * 1e9)/1e6)
   const shown = scrub == null ? ms : stamp(clamp(scrub, bounds))
@@ -87,7 +89,7 @@ export function Transport({ frame, bookmarks, save, control }: Props) {
         <span>{label}{label === 'Large Trade' && ` ≥${largeTrade}`}</span>
         <button title={`Next ${label}`} disabled={pair[1] == null} onClick={() => seek(pair[1]!)}>›</button>
       </div>)}
-      <button onClick={() => { setMarked(time); marks.current?.querySelector('form')?.reset(); marks.current?.showModal() }}>Bookmarks ({bookmarks.length})</button>
+      <button onClick={() => { setMarked(time); setEditing(undefined); marks.current?.querySelector('form')?.reset(); marks.current?.showModal() }}>Bookmarks ({bookmarks.length})</button>
     </div>
     <dialog ref={go} className="popup" aria-label="Go To">
       <form onSubmit={e => {
@@ -104,22 +106,32 @@ export function Transport({ frame, bookmarks, save, control }: Props) {
       </form>
     </dialog>
     <dialog ref={marks} className="popup" aria-label="Bookmarks">
-      <form onSubmit={e => {
+      <form key={editing?.id ?? 'new'} onSubmit={e => {
         e.preventDefault()
+        if (full) return
         const data = new FormData(e.currentTarget)
-        save([...bookmarks, { time: marked, name: String(data.get('name')).trim(), note: String(data.get('note')).trim() }].sort((a,b) => a.time-b.time))
+        const fields = { name: String(data.get('name')).trim(), note: String(data.get('note')).trim() }
+        if (editing) {
+          save(bookmarks.map(b => b === editing ? { ...b, ...fields } : b))
+          setEditing(undefined)
+        } else {
+          const id = Math.max(0, ...bookmarks.map(b => b.id)) + 1
+          save([...bookmarks, { id, time: marked, ...fields }].sort((a,b) => a.time-b.time))
+        }
         e.currentTarget.reset()
       }}>
-        <strong>Bookmark · {clock(stamp(marked))} UTC</strong>
-        <input autoFocus name="name" placeholder="Name" aria-label="Name" required pattern=".*\S.*" maxLength={80} />
-        <input name="note" placeholder="Note (optional)" aria-label="Note" maxLength={300} />
-        <div className="flex gap-2 justify-end"><button type="button" onClick={() => marks.current?.close()}>Close</button><button>Add Bookmark</button></div>
+        <strong>Bookmark · {clock(stamp(editing?.time ?? marked))} UTC</strong>
+        {full && <span role="status">Limit: {bookmarkLimit} bookmarks. Delete one to add another.</span>}
+        <input autoFocus defaultValue={editing?.name} name="name" placeholder="Name" aria-label="Name" required pattern=".*\S.*" maxLength={80} />
+        <input defaultValue={editing?.note} name="note" placeholder="Note (optional)" aria-label="Note" maxLength={300} />
+        <div className="flex gap-2 justify-end"><button type="button" onClick={() => marks.current?.close()}>Close</button><button disabled={full}>{editing ? 'Save Changes' : 'Add Bookmark'}</button></div>
       </form>
       <div className="overflow-y-auto">
-        {bookmarks.map((b,i) => <div key={i} className="flex gap-2 mb-2">
+        {bookmarks.map(b => <div key={b.id} className="flex gap-2 mb-2">
           <button className="mark" disabled={clamp(b.time, bounds) !== b.time} onClick={() => { seek(b.time); marks.current?.close() }}>
             <span className="gold">{clock(stamp(b.time))}</span> {b.name}<small className="block">{b.note}</small></button>
-          <button onClick={() => save(bookmarks.filter(item => item !== b))}>Delete</button>
+          <button onClick={() => setEditing(b)}>Edit</button>
+          <button onClick={() => { if (editing === b) setEditing(undefined); save(bookmarks.filter(item => item !== b)) }}>Delete</button>
         </div>)}
       </div>
     </dialog>

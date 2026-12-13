@@ -20,7 +20,7 @@ export function parseTime(input: string, startMs: number, bounds: Bounds) {
   return timeNs / 1e9
 }
 
-export type Bookmark = { time: number; name: string; note: string }
+export type Bookmark = { id: number; time: number; name: string; note: string }
 
 export function bookmarkTargets(sorted: Bookmark[], now: number, bounds: Bounds): Targets {
   let before: Bookmark | undefined

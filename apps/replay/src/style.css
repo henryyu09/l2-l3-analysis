@@ -121,3 +121,15 @@ main .row-span-2 h2 { padding-inline: 6px; gap: 5px; }
 }
 #markers { flex: none; height: 21px; }
 #markers[hidden] { display: none; }
+
+.day-row, .history, .saved { display: flex; align-items: center; }
+.day-row { border-top: 1px solid #253041; }
+.day-row .day { flex: 1; border: 0; }
+.day.columns { padding-right: 54px; }
+.star, .star[aria-pressed=true] { width: 38px; padding: 0; background: transparent; color: #95a5bd; border: none; font-size: 19px; }
+.star:hover, .star[aria-pressed=true] { color: #eab866; }
+.history { gap: 10px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 4px; }
+.history > strong { min-width: 68px; }
+.saved { flex: none; gap: 10px; white-space: nowrap; }
+.history .saved { gap: 0; background: #101722; border-radius: 5px; }
+.history .saved span { padding: 0 10px; }

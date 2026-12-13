@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import { plots, pick, scrubPreviewMs, type Frame, type Links, type Target } from './plots'
 import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
-import type { Bookmark } from './navigation'
+import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Library, type View } from './workspace'
 import { frameBuffer } from './frameBuffer'
 import { depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
 import './style.css'
@@ -23,35 +23,54 @@ declare global {
     replay: {
       status(): Promise<Status>
       inventory(): Promise<{ model: string | null; days: Day[] }>
-      load(day: string): Promise<void>
+      load(request: { day: string; cursor?: ReturnType<typeof cursor> }): Promise<void>
       cancel(): Promise<void>
-      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]): Promise<void>
+      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]): Promise<number>
       subscribe(listener: (json: string) => void): () => void
     }
   }
 }
 
-const usePlayback = create<{
-  frame?: Frame; error?: string; bookmarks: Bookmark[]
-}>(() => ({ bookmarks: [] }))
+const store = workspaceStore()
+const useLibrary = create<Library>(() => store.library())
+useLibrary.subscribe(library => store.organize(library))
+const usePlayback = create<View & { frame?: Frame; error?: string }>(() => defaults)
+let lastSave = 0
+function save() {
+  const { frame, ...view } = usePlayback.getState()
+  if (!frame) return
+  store.save(`${frame.day.dataset}:${frame.day.date}`, { ...view, cursor: cursor(frame) })
+  lastSave = performance.now()
+}
+usePlayback.subscribe((next, prev) => {
+  if (next.frame && (next.bookmarks !== prev.bookmarks || next.links !== prev.links || next.inspect !== prev.inspect ||
+      next.tab !== prev.tab || saveDue(next.frame, prev.frame, performance.now() - lastSave))) save()
+})
+window.addEventListener('beforeunload', save)
 
 function Controls() {
   const { frame, bookmarks } = usePlayback()
   return frame && <Transport frame={frame} control={control} bookmarks={bookmarks}
     save={bookmarks => usePlayback.setState({ bookmarks })} />
 }
-let pending = Promise.resolve()
-function control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]) {
-  pending = pending.then(() => window.replay.control(action, value)).catch(error => {
-    usePlayback.setState({ error: String(error) })
-  })
-}
+const controls = controlQueue(window.replay.control, error => usePlayback.setState({ error }))
+const { control } = controls
 
 function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): void }) {
-  const { frame, error } = usePlayback()
+  const { frame, error, links, inspect, tab } = usePlayback()
   const { reveal, regime } = frame ?? {}
-  const [inspect, setInspect] = useState(true)
-  const [links, setLinks] = useState<Links>({ wick: true, ladder: true, tape: true, queue: true, probabilities: true })
+  const [leaving, setLeaving] = useState(false)
+  async function pauseThen(next: () => void) {
+    setLeaving(true)
+    try {
+      await waitForPause(control('play', false), usePlayback)
+      next()
+    } catch (error) {
+      usePlayback.setState({ error: String(error) })
+    } finally {
+      setLeaving(false)
+    }
+  }
   const linksRef = useRef(links)
   const key = `replay:display:v1:${day.id}`
   const [display, setDisplay] = useState(() => loadDisplay(key))
@@ -71,7 +90,7 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
     control('display', [intervals[display.interval], depths[display.depth], display.markers])
   }, [display.interval, display.depth, display.markers])
   const link = (panel: keyof Links) => <button className="link" aria-label={`Link ${panel}`} aria-pressed={links[panel]}
-    onClick={() => setLinks({ ...links, [panel]: !links[panel] })}>Link</button>
+    onClick={() => usePlayback.setState({ links: { ...links, [panel]: !links[panel] } })}>Link</button>
   function click(e: React.MouseEvent<HTMLCanvasElement>) {
     if (!frame || !links[e.currentTarget.id === 'probabilities' ? 'probabilities' : 'queue']) return
     const target = pick(frame, e.currentTarget, e.nativeEvent.offsetX, e.nativeEvent.offsetY)
@@ -93,7 +112,8 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
     function draw() {
       requested = 0
       if (!latest) return
-      usePlayback.setState({ frame: latest })
+      const { frame, bookmarks } = usePlayback.getState()
+      usePlayback.setState(frame ? { frame: latest } : { frame: latest, bookmarks: inStream(bookmarks, latest.stream) })
       view.draw(latest, linksRef.current, displayRef.current)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
@@ -111,7 +131,8 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
   }, [])
   return <main className={inspect ? 'expanded' : ''}>
     <header className="flex items-center gap-4">
-      <button onClick={home}>Home</button><button onClick={browse}>Open a day</button>
+      <button disabled={leaving} onClick={() => pauseThen(home)}>Home</button>
+      <button disabled={leaving} onClick={() => pauseThen(browse)}>Open a day</button>
       <h1>{day.symbol}</h1><span className="muted">{day.date}</span><span className="tag">REPLAY</span>
       <select aria-label="Display preset" value="" onChange={e => update(presets[e.target.value])}>
         <option value="" disabled>Presets</option>
@@ -119,10 +140,10 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       </select>
       {error && <span className="ask">{error}</span>}
       <label className="ml-auto flex gap-2 items-center cursor-pointer">
-        <input type="checkbox" checked={reveal} onChange={e => control('reveal', e.target.checked)} />
+        <input type="checkbox" checked={!!reveal} onChange={e => control('reveal', e.target.checked)} />
         <span className={reveal ? 'gold' : ''}>Reveal all outcomes</span>
       </label>
-      <button aria-pressed={inspect} onClick={() => setInspect(!inspect)}>Inspector</button>
+      <button aria-pressed={inspect} onClick={() => usePlayback.setState({ inspect: !inspect })}>Inspector</button>
     </header>
     <section><h2>Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
@@ -146,12 +167,45 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       </div>
       <div className="orders">{sides.map(s => <canvas key={s} id={s} onClick={click}/>)}</div>
     </section>
-    {inspect && (frame ? <Inspector frame={frame} probability={display.probability}/> : <section className="inspector"/>)}
+    {inspect && (frame ? <Inspector frame={frame} probability={display.probability} tab={tab} setTab={tab => usePlayback.setState({ tab })}/> : <section className="inspector"/>)}
     <Controls />
   </main>
 }
 
 const datasets = { bear: 'ESH25', esu24: 'ESU24', dataset9: 'June 2026 · dataset9' }
+
+function Star({ id }: { id: string }) {
+  const active = useLibrary(state => state.favorites.includes(id))
+  return <button className="star" aria-label={`Favorite ${id}`} aria-pressed={active}
+    onClick={() => useLibrary.setState(state => favorite(state, id))}>{active ? '★' : '☆'}</button>
+}
+
+function History({ days, open, busy }: { days: Day[]; open(day: Day): void; busy: boolean }) {
+  const { recent, favorites } = useLibrary()
+  const last = recent[0]
+  const saved = last && store.load(last)?.cursor
+  function card(id: string, resume = false) {
+    const day = days.find(d => d.id === id)
+    const [dataset, date] = id.split(':')
+    const label = `${datasets[dataset as keyof typeof datasets] ?? dataset} · ${date}`
+    return <div className="saved" key={id}>
+      {day?.replay ? <>
+        <button disabled={busy} className={resume ? 'primary' : ''} onClick={() => open(day)}>{resume ? 'Continue' : label}</button>
+        {resume && <strong>{label}</strong>}
+        {resume && saved && <span className="muted">{new Date(Number(saved.ns.slice(0,-6))).toISOString().slice(11,23)}{saved.ns.slice(-6)} UTC · {saved.speed === 'max' ? 'Max' : `${saved.speed}×`}</span>}
+      </> : <>
+        <span className="gold">{label} · Unavailable</span>
+        {recent.includes(id) && <button onClick={() => useLibrary.setState({ recent: recent.filter(item => item !== id) })}>Dismiss</button>}
+      </>}
+      <Star id={id}/>
+    </div>
+  }
+  return <>
+    {last && card(last, true)}
+    {favorites.length > 0 && <div className="history"><strong>Favorites</strong>{favorites.map(id => card(id))}</div>}
+    {recent.length > 0 && <div className="history"><strong>Recents</strong>{recent.map(id => card(id))}</div>}
+  </>
+}
 
 function Browser({ days, current, open, busy }: {
   days: Day[]; current?: string | null; open(day: Day): void; busy: boolean
@@ -177,7 +231,7 @@ function Browser({ days, current, open, busy }: {
       </div>
       <div className="overflow-y-auto">
         <div className="day columns muted"><span>Trading day</span><span>Session coverage · UTC</span><span>Session</span><span>Converted cache</span><span>Depth / ticks</span></div>
-        {rows.map(d => <button key={d.id} className="day" onClick={() => open(d)} disabled={busy}>
+        {rows.map(d => <div className="day-row" key={d.id}><button className="day" onClick={() => open(d)} disabled={busy}>
           <strong>{d.date}</strong>
           <span className="font-mono text-[12px]">{d.begin ? `${d.begin} → ${d.end}` : 'Not recorded'}
             {d.warning && <div className="gold">{d.warning}</div>}
@@ -186,7 +240,7 @@ function Browser({ days, current, open, busy }: {
           <span className={d.converted ? '' : 'muted'}>{d.converted ? 'Present' : 'Missing'}</span>
           <span className={d.replay ? 'bid' : 'muted'}>{d.replay ? 'Available' : 'Unavailable'}</span>
           {d.id === current ? <span className="tag">Loaded</span> : d.replay && <span>Open ›</span>}
-        </button>)}
+        </button><Star id={d.id}/></div>)}
         {!rows.length && <p className="p-6 muted">No matching days</p>}
       </div>
     </section>
@@ -209,8 +263,10 @@ function App() {
   useEffect(() => {
     if (!requested || requested === 'starting' || !status || status.loading || health.error) return
     setRequested('')
-    if (status.current === requested) {
-      usePlayback.setState({ error: undefined, frame: undefined, bookmarks: [] })
+    if (status.current === requested && !status.error) {
+      const { links, inspect, tab, bookmarks } = store.load(requested) ?? defaults
+      usePlayback.setState({ error: undefined, frame: undefined, links, inspect, tab, bookmarks })
+      useLibrary.setState(state => opened(state, requested))
       setWorkspace(true)
     } else setMessage(status.error || 'Load cancelled')
   }, [requested, status, health.error])
@@ -218,7 +274,8 @@ function App() {
   async function open(day: Day) {
     drawer.current?.close()
     setMessage('')
-    if (day.id === current?.id) return setWorkspace(true)
+    if (workspace && day.id === current?.id) return
+    if (workspace) save()
     setWorkspace(false)
     if (!day.replay || !inventory.data?.model) {
       setMessage(`${day.date} · ${!day.replay ? 'Depth, tick replay and Inspector unavailable' : 'Frozen model unavailable'}`)
@@ -226,8 +283,8 @@ function App() {
     }
     try {
       setRequested('starting')
-      await pending
-      await window.replay.load(day.id)
+      await controls.pending
+      await window.replay.load({ day: day.id, cursor: store.load(day.id)?.cursor })
       await health.refetch()
       setRequested(day.id)
     } catch (error) {
@@ -238,8 +295,7 @@ function App() {
 
   const browser = <Browser days={days} current={status?.current} open={open} busy={busy} />
   if (workspace && current) return <>
-    <Workspace day={current} home={() => { control('play', false); setWorkspace(false) }}
-      browse={() => { control('play', false); drawer.current?.showModal() }} />
+    <Workspace day={current} home={() => { save(); setWorkspace(false) }} browse={() => drawer.current?.showModal()} />
     <dialog ref={drawer}>
       <button className="self-end" onClick={() => drawer.current?.close()}>Close</button>
       {browser}
@@ -253,11 +309,12 @@ function App() {
     </header>
     <div className="flex items-center gap-4">
       <button disabled={!prototype || busy} onClick={() => prototype && open(prototype)}>Open prototype · 2025-03-11</button>
-      {current && <button disabled={busy} onClick={() => open(current)}>Return to {current.date}</button>}
+      {current && <button disabled={busy} onClick={() => setWorkspace(true)}>Return to {current.date}</button>}
       {busy && <><span role="status" className="bid">{status?.loading?.split(':')[1]} · {status?.progress ?? 'Opening'}</span>
         <button disabled={!status?.loading || status.progress === 'Cancelling'} onClick={() => window.replay.cancel().catch(error => setMessage(String(error)))}>Cancel</button></>}
       <span className="gold" role="alert">{health.error?.message || inventory.error?.message || message}</span>
     </div>
+    {inventory.data && <History days={days} open={open} busy={busy}/>}
     {inventory.data ? browser : <span className="muted">Reading coverage…</span>}
   </div>
 }

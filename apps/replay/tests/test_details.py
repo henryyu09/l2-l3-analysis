@@ -63,3 +63,18 @@ def test_exact_tick_and_spawn_details_regate_after_backward_selection():
     assert r.bar_markers(bars) == []
     r.command('seek', 3 / NS)
     assert r.source == 'time' and r.pinned is None
+
+    # Restore one of two simultaneous ticks, not the last tick at that time.
+    r.stream = r.bounds
+    saved = dict(ns='3', event=1, speed='max', source='spawn', sessionOnly=False,
+                 pin=dict(index=0, side='ASK', ns='3'))
+    r.playing = True
+    r.resume(saved)
+    assert r.index == 2 and r.pinned == (0, 'ASK') and r.speed == 'max'
+    assert not r.playing and not r.reveal and r.day_detail() == before
+    r.resume(dict(saved, event=50, pin=dict(index=0, side='ASK', ns='2')))
+    assert r.index == 3 and r.pinned is None
+    r.resume(dict(saved, ns='0'))
+    assert r.now == 1 and r.pinned is None
+    r.resume(dict(saved, ns=str(2*NS)))
+    assert r.now == NS+4 and r.index == len(r.ts) and r.pinned is None

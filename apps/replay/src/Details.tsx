@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
+import { tabs, type Tab } from './workspace'
 import { validMinimum, type Display } from './display'
 import { aggressorName, clock, linked, tapeRows, barTime, type Frame, type Links, type Target } from './plots'
 
@@ -12,14 +13,15 @@ function Fields({ entries }: { entries: Record<string, ReactNode> }) {
   return <dl>{Object.entries(entries).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value ?? unavailable}</dd></div>)}</dl>
 }
 
-export function Inspector({ frame, probability }: { frame: Frame; probability: Display['probability'] }) {
+export function Inspector({ frame, probability, tab, setTab }: {
+  frame: Frame; probability: Display['probability']; tab: Tab; setTab(tab: Tab): void
+}) {
   const raw = probability !== 'Calibrated', calibrated = probability !== 'Raw'
-  const [tab, setTab] = useState('Spawn')
   const { spawn: s, event: e, ns } = frame.selection
   const d = frame.day
   return <section className="inspector">
     <h2>Inspector <small className="ml-auto font-mono">{exact(ns)}</small></h2>
-    <div className="tabs">{['Spawn', 'Event', 'Day'].map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
+    <div className="tabs">{tabs.map(name => <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}</div>
     {tab === 'Spawn' && (s ? <>
       <Fields entries={{ UTC: exact(s.ns), Side: s.side, Price: price(s.price), Ahead: s.ahead, 'Spread (ticks)': s.spread,
         'Bid size': s.bid, 'Ask size': s.ask, Regime: regime(s.regime), Outcome: s.status }} />

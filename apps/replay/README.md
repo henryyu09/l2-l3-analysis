@@ -2,7 +2,7 @@
 
 Home shows sidecar status, the verified frozen checkpoint hash prefix, and local dataset coverage.
 Select a dataset card or search by part of a trading date under **Open a day**.
-Select a row to open the session paused at 14:00 UTC.
+Select a row to open the session paused at its saved time, or at 14:00 UTC on the first visit.
 **Open prototype** selects ESH5 on March 11, 2025.
 
 **Home** pauses the replay and retains the clock, speed and outcome settings.
@@ -11,6 +11,34 @@ A new day replaces the loaded replay only after the load succeeds.
 **Cancel** stops the load at the next stage or FIFO chunk boundary.
 A running inference pass or parquet read must finish first.
 Completed cache files remain available.
+
+## Workspace memory
+
+**Continue** loads the most recent day at the saved UTC time.
+It replaces the loaded replay only after a successful load, even when you continue the same day from Home.
+Every load starts **paused with Reveal off**.
+Use **Return to** instead to keep the current in-memory replay and its Reveal setting.
+
+Star a day in the browser or on Home to pin it in **Favorites** above **Recents**.
+Recents lists the last 10 successfully opened days, newest first.
+Select **Dismiss** to remove an unavailable day from Recents.
+Neither removing a star nor leaving Recents deletes the day's snapshot.
+
+The app stores the following records in localStorage:
+
+- `replay:workspace:v1` holds recent day IDs and favorites.
+- `replay:workspace:v1:<dataset>:<trading-date>` holds the UTC playhead in nanoseconds, speed, session range mode, event and pinned spawn identities, links, Inspector visibility and tab, and bookmarks.
+  Bookmark IDs record creation order.
+  Bookmark times use integer nanoseconds from the Globex open.
+- `replay:display:v1:<dataset>:<trading-date>` stores display controls separately.
+
+During uninterrupted playback the app saves about every two seconds.
+If you force the app to quit, you can lose up to one autosave interval of playback position and state (about two seconds).
+It also saves on pause, navigation, speed or selection changes, bookmark edits, link or Inspector changes, leaving the workspace and normal window unload.
+If coverage changes, the clock moves to the nearest active bound.
+The app ignores stale selections and drops bookmarks outside the full tick stream.
+Unreadable or unsupported record versions use defaults without clearing other keys.
+If storage fails, workspace changes remain in memory for this run.
 
 ## Run
 
@@ -79,7 +107,9 @@ Cache keys include source file sizes and modification times, and prediction keys
   Its simulated speed varies with tick density and available CPU time.
 - Open **Bookmarks** to capture the current time, enter a name and optional note, then select **Add Bookmark**.
   Click a saved entry to seek or **Delete** to remove it.
-  Bookmarks survive a visit to Home but not a different day load or app restart.
+  Use **Edit** to change the name or note.
+  Each day retains up to 100 bookmarks across restarts.
+  At the limit, delete a bookmark before adding another.
   Entries outside the active range cannot be selected.
 
 The jump arrows select the nearest distinct time strictly before or after the playhead in the active range.

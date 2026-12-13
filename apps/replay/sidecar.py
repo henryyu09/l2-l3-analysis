@@ -109,7 +109,7 @@ def outcome_markers(bars, interval, spawns, prefix, past, recent):
 
 
 class Replay:
-    def __init__(self, session, progress):
+    def __init__(self, session, progress, cursor=None):
         self.start, self.end = session.start, session.end
         _, self.symbol, self.instrument = DATASETS[session.dataset]
         progress('Verifying frozen model')
@@ -167,8 +167,38 @@ class Replay:
         self.speed = 1
         self.index = -1
         midnight = self.end - self.end % (86400 * NS)
-        self.seek(self.clamp(midnight + 14 * 3600 * NS))
+        if cursor:
+            self.resume(cursor)
+        else:
+            self.seek(self.clamp(midnight + 14 * 3600 * NS))
         print(f'Day loaded: {monotonic()-start:.3f}s, {len(self.ts)} events')
+
+    def set_range(self, session_only):
+        self.session_only = bool(session_only)
+        self.bounds = self.coverage if self.session_only else self.stream
+        self.limit = int(self.ts.searchsorted(self.bounds[1], side='right'))
+
+    def resume(self, cursor):
+        self.playing = self.reveal = False
+        self.pinned = None
+        self.command('speed', cursor['speed'])
+        self.set_range(cursor['sessionOnly'])
+        saved = int(cursor['ns'])
+        now = self.clamp(saved)
+        i = cursor['event']
+        # A timestamp alone loses the exact row within a group of simultaneous ticks.
+        exact = type(i) is int and 0 <= i < self.limit and self.ts[i] == now == saved
+        self.seek(now, i+1 if exact else None)
+        if exact and cursor['source'] == 'time':
+            self.source = 'time'
+        pin = cursor['pin']
+        if pin and saved == now:
+            j, side = pin['index'], pin['side']
+            if (type(j) is int and max(0, self.next_spawn-HISTORY) <= j < self.next_spawn
+                    and side in self.sides and str(self.spawns[j]) == pin['ns']
+                    and self.bounds[0] <= self.spawns[j] <= now):
+                self.pinned = j, side
+                self.source = 'event' if cursor['source'] == 'event' else 'spawn'
 
     def seek(self, now, stop=None):
         source = 'time' if stop is None else 'event'
@@ -253,9 +283,7 @@ class Replay:
         elif action == 'reveal':
             self.reveal = bool(value)
         elif action == 'session':
-            self.session_only = bool(value)
-            self.bounds = self.coverage if self.session_only else self.stream
-            self.limit = int(self.ts.searchsorted(self.bounds[1], side='right'))
+            self.set_range(value)
             target = self.clamp(self.now)
             if target != self.now or self.index >= self.limit:
                 self.seek(target)
@@ -363,8 +391,8 @@ class Replay:
                             if p is not None]
         return dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
-                    selection=dict(ns=str(self.now), source=self.source, spawn=self.spawn_detail(),
-                                   event=self.event_detail()), day=day,
+                    selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
+                                   spawn=self.spawn_detail(), event=self.event_detail()), day=day,
                     sessionOnly=self.session_only, largeTrade=LARGE_TRADE, firstEvent=int(self.ts.searchsorted(self.bounds[0])),
                     coverage=[(t-self.start)/NS for t in self.coverage],
                     stream=[(t-self.start)/NS for t in self.stream],
@@ -386,6 +414,7 @@ class Clock:
             self.anchor = monotonic()
             self.version += 1
             self.changed.notify_all()
+            return self.version
 
     def stream(self):
         seen = -1
@@ -425,12 +454,12 @@ class Loader:
             return dict(current=self.current, loading=self.loading, error=self.error,
                         progress='Cancelling' if self.cancelled else self.progress)
 
-    def start(self, day):
+    def start(self, day, cursor=None):
         with self.lock:
             if self.loading or not isinstance(day, str) or not day:
                 raise ValueError('Invalid load')
             self.loading, self.progress, self.error = day, 'Checking coverage', None
-            Thread(target=self.load, args=(day,), daemon=True).start()
+            Thread(target=self.load, args=(day, cursor), daemon=True).start()
 
     def update(self, progress):
         with self.lock:
@@ -438,19 +467,21 @@ class Loader:
                 raise InterruptedError
             self.progress = progress
 
-    def load(self, day):
+    def load(self, day, cursor):
         clock = error = None
         try:
             session = next((s for s in discover() if s.describe()['id'] == day), None)
             if not session or not session.describe()['replay']:
                 raise ValueError('Tick replay unavailable for this session')
-            clock = Clock(Replay(session, self.update))
+            clock = Clock(Replay(session, self.update, cursor))
         except InterruptedError:
             pass
         except Exception as exc:
             error = str(exc) or type(exc).__name__
         with self.lock:
-            if not self.cancelled:
+            if self.cancelled:
+                self.error = 'Load cancelled'
+            else:
                 self.error = error
                 if clock:
                     self.clock, self.current = clock, day
@@ -513,19 +544,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(loader.status())
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 256:
+            if not 0 < size <= 512:
                 raise ValueError
             command = json.loads(self.rfile.read(size))
             if self.path == '/load':
-                loader.start(command)
+                loader.start(**command)
                 return self.respond(loader.status())
             if self.path != '/control' or not loader.clock:
                 return self.send_error(404)
-            loader.clock.control(command)
+            version = loader.clock.control(command)
         except (ValueError, TypeError):
             return self.send_error(400)
-        self.send_response(204)
-        self.end_headers()
+        self.respond(version)
 
 
 if __name__ == '__main__':
