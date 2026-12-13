@@ -9,6 +9,9 @@ const frame = {
   index: 1, prints: 3, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
   stream: [0, 2], coverage: [0, 2], bid: [], ask: [], queue: [], tape: [], bars: [],
   curves: { BID: [], ASK: [] }, interval: 1000, depth: 10, markers: [],
+  // One named regime change two seconds before the close, so the strip has a
+  // marker inside the four-bar window that the band checks send.
+  regimeChanges: [[82798, 'mid']], auctions: [],
 }
 const close = Date.UTC(2025, 2, 11, 21)
 // Three prints over the two minutes before the close: (ms from the open, price
@@ -131,8 +134,37 @@ app.once('browser-window-created', (_, win) => {
       assert.ok(back.line > 0 && back.right >= 0, 'VWAP line missing after backward seek')
       // Four equal slots put the third and fourth centers at 5/8 and 7/8.
       assert.ok(Math.abs(back.right - ink.right * 5 / 7) < 5, `VWAP endpoint after seek: ${back.right} from ${ink.right}`)
+      // The marker strip draws each class in its own row at its own instant, and
+      // a click on a marker selects that exact instant for the Inspector.
+      await closeVisible(close)
+      await run(() => document.querySelector('[aria-label="Regime change markers"]').click())
+      const marked = await run(async () => {
+        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+        const canvas = document.getElementById('markers')
+        const width = canvas.width, scale = width / canvas.clientWidth
+        const { data } = canvas.getContext('2d').getImageData(0, 0, width, canvas.height)
+        // Row zero of the strip holds a five-pixel rect three CSS pixels from the
+        // top, so the scan covers that band in device pixels and stops before the
+        // right-aligned legend.
+        let column = -1
+        for (let y = Math.floor(3 * scale); y < Math.ceil(8 * scale) && column < 0; y++) {
+          for (let x = 0; x < width * .9; x++) if (data[(y * width + x) * 4 + 3] > 0) { column = x; break }
+        }
+        if (column < 0) return null
+        const box = canvas.getBoundingClientRect()
+        canvas.dispatchEvent(new MouseEvent('click', { bubbles: true,
+          clientX: box.left + (column + 0.5) / scale, clientY: box.top + 5 }))
+        return column
+      })
+      assert.ok(marked != null, 'regime change marker missing from the strip')
+      await run(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
+      assert.deepEqual(commands.filter(c => c.action === 'select'),
+        [{ action: 'select', value: { at: 82798000000000, kind: 'regime' } }])
       console.log('Replay smoke passed')
-    } catch (error) { console.error(error) }
+    } catch (error) {
+      console.error(error)
+      app.exit(1)
+    }
     finally { app.quit() }
   }
 })

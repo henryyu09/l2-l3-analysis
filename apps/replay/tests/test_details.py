@@ -1,8 +1,9 @@
 import numpy as np
 import polars as pl
+import pytest
 
 from apps.replay.inventory import NS
-from apps.replay.sidecar import Replay, counts, cumulative
+from apps.replay.sidecar import Replay, boundary_row, counts, cumulative, instant_row
 
 
 def test_day_prefix_excludes_future_and_replaces_recent_flags_with_observations():
@@ -11,6 +12,31 @@ def test_day_prefix_excludes_future_and_replaces_recent_flags_with_observations(
     assert counts(prefix, 0, []) == dict(spawns=0, fills=0, toxic=0)
     assert counts(prefix, 2, [(True, False), (False, False)]) == dict(spawns=4, fills=3, toxic=0)
     assert counts(prefix, 2, []) == dict(spawns=4, fills=4, toxic=2)
+
+
+def test_instant_row_prefers_the_print_over_the_fills_beside_it():
+    # Two rows share the instant three: the trade print at row 1 and its FILL at
+    # row 2. A marker on the instant names the print, and an instant without a
+    # print names no row.
+    stamps = np.array([1, 3, 3, 4])
+    trades = np.array([1])
+    assert instant_row(stamps, trades, 3, 3) == 1
+    assert instant_row(stamps, trades, 4, 4) is None
+    assert instant_row(stamps, np.array([]), 3, 3) is None
+    # A print that the playhead has not reached names no row.
+    assert instant_row(np.array([1, 3, 4]), np.array([2]), 3, 2) is None
+
+
+def test_boundary_row_names_the_decision_at_one_instant():
+    # The print and the F_LAST decision that closes the interval share an instant,
+    # and the decision row follows the print.
+    boundaries = np.array([2, 3])
+    spawns = np.array([3, 5])
+    assert boundary_row(boundaries, spawns, 3) == 2
+    assert boundary_row(boundaries, spawns, 5) == 3
+    # An instant without a decision names no row.
+    assert boundary_row(boundaries, spawns, 1) is None
+    assert boundary_row(boundaries, spawns, 4) is None
 
 
 def test_exact_tick_and_spawn_details_regate_after_backward_selection():
@@ -64,6 +90,19 @@ def test_exact_tick_and_spawn_details_regate_after_backward_selection():
     r.command('seek', 3 / NS)
     assert r.source == 'time' and r.pinned is None
 
+    # A marker names an instant in nanoseconds from the open. The trade print at
+    # that instant is the selected row, not the FILL row beside it.
+    r.trades = np.array([1])
+    r.pinned = (0, 'BID')
+    r.command('select', dict(at=3))
+    assert (r.now, r.index, r.source, r.pinned) == (3, 2, 'event', None)
+    assert r.event_detail()['index'] == 1
+    r.command('select', dict(at=0))
+    assert (r.now, r.index, r.source) == (1, 1, 'time')
+    for bad in (-1, 86400 * NS + 1, 1.5, '3', None):
+        with pytest.raises(ValueError):
+            r.command('select', dict(at=bad))
+
     # Restore one of two simultaneous ticks, not the last tick at that time.
     r.stream = r.bounds
     saved = dict(ns='3', event=1, speed='max', source='spawn', sessionOnly=False,
@@ -78,3 +117,35 @@ def test_exact_tick_and_spawn_details_regate_after_backward_selection():
     assert r.now == 1 and r.pinned is None
     r.resume(dict(saved, ns=str(2*NS)))
     assert r.now == NS+4 and r.index == len(r.ts) and r.pinned is None
+
+    # A print marker stops at the print row, so the decision boundary that closes
+    # the interval stays unread and the Inspector keeps the previous regime.
+    r.boundaries, r.spawns = np.array([2]), np.array([3])
+    r.command('seek', 0)
+    assert r.next_spawn == 0
+    r.command('select', dict(at=3))
+    assert (r.index, r.next_spawn) == (2, 0)
+    # A regime marker reads the decision boundary at the same instant.
+    r.command('select', dict(at=3, kind='regime'))
+    assert (r.now, r.index, r.source, r.next_spawn) == (3, 3, 'event', 1)
+    assert r.event_detail()['index'] == 2
+    with pytest.raises(ValueError):
+        r.command('select', dict(at=3, kind='spawn'))
+
+
+def test_marker_selects_the_archive_print_or_side_less_auction_among_simultaneous_trades():
+    r = Replay.__new__(Replay)
+    r.start, r.bounds, r.limit = 0, (1, 5), 6
+    r.ts = np.array([1, 3, 3, 3, 3, 5])
+    r.trades = np.array([0, 2, 3, 4])
+    r.data = pl.DataFrame({'side': list('BBBNAB')})
+    selected = []
+    r.seek = lambda now, stop: selected.append((now, stop))
+    r.command('select', dict(at=3, kind='large', print=1))
+    r.command('select', dict(at=3, kind='auction'))
+    assert selected == [(3, 3), (3, 4)]
+    for index in (None, -1, True, 0, 4):
+        with pytest.raises(ValueError):
+            r.command('select', dict(at=3, kind='large', print=index))
+    with pytest.raises(ValueError):
+        r.command('select', dict(at=1, kind='auction'))

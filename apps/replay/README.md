@@ -221,6 +221,9 @@ Missing decisions, predictions and regime assignments appear as unavailable, not
 - **VWAP** and **Realized volatility** add the two causal overlays described under Causal indicators.
   Both start off and each preset resets them to off.
   The window control next to the volatility toggle selects how many bars the deviation uses.
+- **Large trades**, **Auctions** and **Regime changes** add the three event marker classes described under Event markers.
+  Each start off, each saves with the day, and each preset resets them to off.
+  A class that the loaded day cannot produce does not appear.
 
 Choose a display preset in the header:
 
@@ -397,6 +400,37 @@ It saves the sums every 2048 prints.
 A backward lookup replays at most 2047 prints from a checkpoint.
 A seek can require several lookups and forward scans for newly visible samples.
 A failed archive request keeps the toggles that asked for it, and the next change of either toggle asks again without a reload of the day.
+
+## Event markers
+
+The strip above the chart draws one row per event class at the event's own timestamp.
+A row carries its own colour and its own legend entry at the right edge of the strip.
+The strip is hidden while every class is off, and it grows by one row for each class that is on.
+**Outcome Markers** keeps its fill and toxic rows, and the three new classes start off.
+
+- **Large trades** marks one trade print at or above the causal threshold.
+  The threshold is the 99.9th percentile of the printed sizes at or before the playhead, and never below the transport's 50-contract large-trade threshold.
+  The first 2048 prints of a session use the 50-contract threshold, because a quantile of a short prefix means nothing.
+  A later print never counts toward the threshold at an earlier instant, so a backward seek restores the marks that the earlier playhead had.
+  The legend row reads the current threshold, such as `Large ≥54`, so a mark always shows why another print did not qualify.
+  The row and its toggle stay hidden when the day holds no print of at least the transport threshold.
+- **Auctions** marks each side-less auction trade print, which in the current exports is the opening auction at the 17:00 CT session open.
+  The sidecar collects these instants once per day load, and the row stays hidden when the day carries none.
+- **Regime changes** marks each decision instant whose regime differs from the previous decision, so the first entry marks the day's opening assignment.
+  A missing or unassigned regime draws no mark, and the row stays hidden when the day carries no named change.
+
+The strip keeps only the visible window and at most 240 markers in one frame.
+Each row places the largest prints first at their exact timestamps and skips marks that would overlap them on the chart.
+This also applies across bar boundaries and gaps without trades.
+If more than 240 marks remain, the strip reserves one place per nonempty row and distributes the rest in proportion to the remaining marks.
+No marker appears after the playhead.
+Each class that is on reserves the trailing chart slot, so a mark near the playhead stays left of the price axis.
+
+Click a marker to select that event.
+The clock seeks to the marker's exact instant.
+A marker on a print selects that print row rather than the FILL rows beside it, so the Inspector's Event tab shows the trade and a linked tape highlights it.
+A regime marker selects its decision boundary, which can follow that print at the same timestamp, so the Inspector shows the new regime.
+A marker click respects the wick panel's **Link** state, as a candle click does.
 
 ## Tape views
 

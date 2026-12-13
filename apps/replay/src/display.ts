@@ -18,6 +18,7 @@ export type Display = {
   profileRows: number; profileWidth: number
   sessionBands: boolean; regimeBands: boolean
   vwap: boolean; volatility: boolean; volatilityWindow: VolatilityWindow
+  largeTrades: boolean; auctions: boolean; regimeChanges: boolean
 }
 const defaults: Display = {
   interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
@@ -26,6 +27,7 @@ const defaults: Display = {
   profileRows: PROFILE_ROWS_DEFAULT, profileWidth: PROFILE_WIDTH_DEFAULT,
   sessionBands: false, regimeBands: false,
   vwap: false, volatility: false, volatilityWindow: '20 bars',
+  largeTrades: false, auctions: false, regimeChanges: false,
 }
 export const presets: Record<string, Display> = {
   Default: defaults,
@@ -64,7 +66,9 @@ export function loadDisplay(key: string, storage = () => window.localStorage): D
         profileRows: clampProfileRows(d.profileRows), profileWidth: clampProfileWidth(d.profileWidth),
         sessionBands: toggle(d.sessionBands, defaults.sessionBands), regimeBands: toggle(d.regimeBands, defaults.regimeBands),
         vwap: toggle(d.vwap, defaults.vwap), volatility: toggle(d.volatility, defaults.volatility),
-        volatilityWindow: windowOf(d.volatilityWindow, defaults.volatilityWindow) }
+        volatilityWindow: windowOf(d.volatilityWindow, defaults.volatilityWindow),
+        largeTrades: toggle(d.largeTrades, defaults.largeTrades), auctions: toggle(d.auctions, defaults.auctions),
+        regimeChanges: toggle(d.regimeChanges, defaults.regimeChanges) }
   } catch { /* Invalid JSON or unavailable storage. */ }
   return defaults
 }

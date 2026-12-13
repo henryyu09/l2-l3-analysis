@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import { create } from 'zustand'
 import { plots, pick, scrubPreviewMs, type Frame, type Links, type Target } from './plots'
 import { Indicators, volatilityWindows } from './indicators'
+import { LargeTrades, markerAvailability, markerRows, markerStripHeight } from './markers'
 import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
 import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
@@ -95,6 +96,8 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
   const [display, setDisplay] = useState(() => loadDisplay(key))
   const displayRef = useRef(display)
   const sides = display.queue === 'Both' ? ['BID', 'ASK'] : [display.queue.toUpperCase()]
+  const available = markerAvailability(frame)
+  const kinds = markerRows(display, available)
   function update(change: Partial<Display>) {
     const next = { ...display, ...change }
     setDisplay(next)
@@ -119,16 +122,20 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
     const frame = usePlayback.getState().frame
     if (frame) control('seek', (Math.round(second*1000) - scrubPreviewMs(frame.ms, frame.time, 0))/1000)
   }
+
   useEffect(() => {
     displayRef.current = display
     linksRef.current = links
     window.dispatchEvent(new Event('resize'))
   }, [links, inspect, display])
   useEffect(() => {
-    const view = plots(second => { if (linksRef.current.wick) seek(second) })
+    const view = plots(second => { if (linksRef.current.wick) seek(second) },
+      // A marker names an exact instant in nanoseconds from the session open and
+      // its class, so the sidecar keeps the row that the marker stands for.
+      (at, kind, print) => { if (linksRef.current.wick) control('select', { at, kind, print }) })
     const select = frameBuffer()
     let latest: Frame | undefined, requested = 0, live = true
-    let indicators: Indicators | undefined
+    let indicators: Indicators | undefined, sizes: LargeTrades | undefined
     // The day's prints arrive once, and only when an indicator toggle asks for
     // them, so a default workspace never pays for the overlays.
     let asking = false, failed = ''
@@ -139,7 +146,9 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
         if (!live) return
         // A reply for another day belongs to a load that replaced this one.
         if (!reply || reply.day !== day.id) return
-        indicators = new Indicators(printQuads(reply.data), reply.open)
+        const archive = printQuads(reply.data)
+        indicators = new Indicators(archive, reply.open)
+        sizes = new LargeTrades(archive)
         schedule()
       }).catch(() => {
         if (!live) return
@@ -156,13 +165,13 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       const { frame, bookmarks } = usePlayback.getState()
       usePlayback.setState(frame ? { frame: latest } : { frame: latest, bookmarks: inStream(bookmarks, latest.stream) })
       const display = displayRef.current
-      const toggles = `${display.vwap}:${display.volatility}`
+      const toggles = `${display.vwap}:${display.volatility}:${display.largeTrades}`
       if (failed && failed !== toggles) {
         failed = ''
         usePlayback.setState({ error: undefined })
       }
-      if (!indicators && !asking && !failed && (display.vwap || display.volatility)) load(toggles)
-      view.draw(latest, linksRef.current, display, indicators)
+      if (!indicators && !asking && !failed && (display.vwap || display.volatility || display.largeTrades)) load(toggles)
+      view.draw(latest, linksRef.current, display, indicators, sizes)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
     const off = window.replay.subscribe(json => {
@@ -196,6 +205,9 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
     </header>
     <section><h2 className="wick-head">Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
+      {available.large && <label><input type="checkbox" aria-label="Large trade markers" checked={display.largeTrades} onChange={() => update({ largeTrades: !display.largeTrades })}/> Large trades</label>}
+      {available.auctions && <label><input type="checkbox" aria-label="Auction markers" checked={display.auctions} onChange={() => update({ auctions: !display.auctions })}/> Auctions</label>}
+      {available.regime && <label><input type="checkbox" aria-label="Regime change markers" checked={display.regimeChanges} onChange={() => update({ regimeChanges: !display.regimeChanges })}/> Regime changes</label>}
       <label><input type="checkbox" aria-label="Volume bars" checked={display.volumeBars} onChange={() => update({ volumeBars: !display.volumeBars })}/> Volume bars</label>
       <label><input type="checkbox" aria-label="Volume profile" checked={display.volumeProfile} onChange={() => update({ volumeProfile: !display.volumeProfile })}/> Volume profile</label>
       <label><input type="checkbox" aria-label="Value area" disabled={!display.volumeProfile} checked={display.valueArea} onChange={() => update({ valueArea: !display.valueArea })}/> Value area</label>
@@ -206,7 +218,7 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       <label><input type="checkbox" aria-label="VWAP" checked={display.vwap} onChange={() => update({ vwap: !display.vwap })}/> VWAP</label>
       <label><input type="checkbox" aria-label="Realized volatility" checked={display.volatility} onChange={() => update({ volatility: !display.volatility })}/> Realized volatility</label>
       <label className={display.volatility ? '' : 'opacity-50'}>Window {menu('Volatility window', 'volatilityWindow', Object.keys(volatilityWindows), !display.volatility)}</label>
-      {link('wick')}</h2><canvas id="markers" hidden={!display.markers}/>
+      {link('wick')}</h2><canvas id="markers" hidden={!kinds.length} style={{ height: markerStripHeight(kinds.length) }}/>
       <div className="wick-wrap"><canvas id="bands" className="wick-overlay bands"/><div id="candles"/><canvas id="indicators" className="wick-overlay"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
     <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>
       <div className="ladder"><canvas id="depth"/><div/></div></section>

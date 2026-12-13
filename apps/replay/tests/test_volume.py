@@ -194,6 +194,8 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     replay.trades = np.array([0, 1, 2])
     replay.tape = pl.DataFrame({'ts_event': [0, 1, 2], 'side': ['B', 'A', 'B'],
                                 'price_tq': [100, 250, 399], 'size': [1, 2, 1], 'acc': [1, 1, 2]})
+    # The largest print of the day, which the header reads for the large-trade class.
+    replay.largest = int(replay.tape['size'].max())
     replay.profile = VolumeProfile(np.array([100, 250, 399]), np.array([1, 2, 1]))
     replay.bars = {1000: BarsStub()}
     replay.interval, replay.depth, replay.markers, replay.volume_profile = 1000, 5, False, False
@@ -207,7 +209,7 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     replay.playing, replay.reveal, replay.speed = False, False, 1
     replay.source, replay.pinned, replay.session_only = 'time', None, False
     replay.coverage, replay.stream, replay.navigation = [], [], {}
-    replay.regimes = []
+    replay.regimes, replay.auctions = [], []
 
     frame = replay.frame()
     assert 'profile' not in frame

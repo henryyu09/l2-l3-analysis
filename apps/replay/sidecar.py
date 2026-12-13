@@ -264,6 +264,41 @@ def print_archive(timestamps, prices, sizes, start):
     return archive.tobytes()
 
 
+def instant_row(timestamps, trades, now, stop):
+    """The row of the trade print at one instant, or None.
+
+    A print and the FILL rows it produces share the timestamp, so the print row
+    is the one that a marker on a print names. Rows at the instant fill the range
+    up to stop, and trades holds the row indices of the trade prints.
+    """
+    trade = int(trades.searchsorted(stop)) - 1
+    return int(trades[trade]) if trade >= 0 and timestamps[trades[trade]] == now else None
+
+
+def boundary_row(boundaries, spawns, now):
+    """The F_LAST decision row at one instant, or None.
+
+    A regime change belongs to the decision boundary, and the F_LAST event that
+    closes the interval can follow the trade print of the same timestamp. The row
+    is the one that makes the new regime the Inspector's own decision.
+    """
+    spawn = int(spawns.searchsorted(now))
+    if spawn >= len(spawns) or spawns[spawn] != now:
+        return None
+    return int(boundaries[spawn])
+
+
+def auction_instants(timestamps, actions, sides, start):
+    """Instants of the side-less auction trade prints, in seconds from the open.
+
+    A side-less execution marks an auction. CME reports one trade print for the
+    auction and one FILL row per resting order at the same instant, so unique
+    instants collapse the burst to the single print that the chart marks.
+    """
+    market = (np.asarray(actions) == 'T') & (np.asarray(sides) == 'N')
+    return [float(at) for at in np.unique((np.asarray(timestamps)[market] - start) / NS)]
+
+
 class Replay:
     def __init__(self, session, progress, cursor=None):
         self.start, self.end = session.start, session.end
@@ -299,6 +334,7 @@ class Replay:
         if not np.array_equal(self.ts[self.boundaries], self.spawns):
             raise ValueError('Missing F_LAST boundary')
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
+        self.auctions = auction_instants(self.ts, self.data['action'], self.data['side'], self.start)
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
         self.archive = None
         self.interval, self.depth, self.markers = 1000, 10, False
@@ -307,6 +343,9 @@ class Replay:
         timestamps = self.tape['ts_event'].to_numpy()
         prices = self.tape['price_tq'].to_numpy() / 4
         trade_sizes = self.tape['size'].cast(pl.Int64).to_numpy()
+        # The largest print of the day decides whether the large-trade class can
+        # ever fire, so the header offers no toggle that cannot produce a mark.
+        self.largest = int(trade_sizes.max()) if trade_sizes.size else 0
         self.volume = np.r_[0, trade_sizes.cumsum()]
         self.profile = VolumeProfile(
             self.tape['price_tq'].to_numpy(), trade_sizes)
@@ -417,10 +456,38 @@ class Replay:
             if monotonic() >= deadline:
                 break
 
+    def select_instant(self, at, kind=None, print_index=None):
+        """Resolve a marker to its archive print, auction or decision row."""
+        if type(at) is not int or not 0 <= at <= 86400 * NS:
+            raise ValueError('Invalid selection instant')
+        if kind not in (None, 'fill', 'toxic', 'large', 'auction', 'regime'):
+            raise ValueError('Invalid selection kind')
+        now = self.clamp(self.start + at)
+        if kind == 'regime':
+            row = boundary_row(self.boundaries, self.spawns, now)
+        elif kind == 'large':
+            if type(print_index) is not int or not 0 <= print_index < len(self.trades):
+                raise ValueError('Invalid print index')
+            row = int(self.trades[print_index])
+            if row >= self.limit or self.ts[row] != now or now != self.start + at:
+                raise ValueError('Print outside selection')
+        elif kind == 'auction':
+            first, stop = self.trades.searchsorted([self.ts.searchsorted(now), self.ts.searchsorted(now, side='right')])
+            row = next((int(i) for i in self.trades[first:stop] if self.data['side'][int(i)] == 'N'), None)
+            if row is None or now != self.start + at:
+                raise ValueError('No auction at selection')
+        else:
+            row = instant_row(self.ts, self.trades, now, int(self.ts.searchsorted(now, side='right')))
+        self.pinned = None
+        # One seek covers both shapes, so a marker never rebuilds the book twice.
+        self.seek(now, row + 1 if row is not None else None)
+
     def command(self, action, value=None):
         if action == 'select':
             if not isinstance(value, dict):
                 raise ValueError('Invalid selection')
+            if 'at' in value:
+                return self.select_instant(value['at'], value.get('kind'), value.get('print'))
             i, j, side = value.get('event'), value.get('spawn'), value.get('side')
             if type(i) is not int or not 0 <= i < self.limit or self.ts[i] < self.bounds[0]:
                 raise ValueError('Event outside range')
@@ -568,10 +635,11 @@ class Replay:
                             if p is not None]
         frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index, prints=n,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
-                    regimeChanges=self.regimes,
+                    regimeChanges=self.regimes, auctions=self.auctions,
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
-                    sessionOnly=self.session_only, largeTrade=LARGE_TRADE, firstEvent=int(self.ts.searchsorted(self.bounds[0])),
+                    sessionOnly=self.session_only, largeTrade=LARGE_TRADE, largestTrade=self.largest,
+                    firstEvent=int(self.ts.searchsorted(self.bounds[0])),
                     coverage=[(t-self.start)/NS for t in self.coverage],
                     stream=[(t-self.start)/NS for t in self.stream],
                     jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},

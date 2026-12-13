@@ -1,6 +1,8 @@
 import { regimeSpans, sessionMarks, type Change, type View } from './bands.ts'
 import { clampProfileWidth, type Display } from './display.ts'
 import { volatilityWindows, type Bars, type Indicators, type Sample } from './indicators.ts'
+import { auctionMarkers, chartOffsets, LargeTrades, markerAvailability, markerRowHeight, markerRowTop, markerRows, markerWidth,
+  needsTail, outcomeMarkers, packMarkers, regimeMarkers, visibleWindow, type MarkerKind } from './markers.ts'
 import { CandlestickSeries, ColorType, createChart, type AutoscaleInfo, type Logical, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
@@ -10,11 +12,19 @@ const fallbackFill = '#8a9bb214', spanEdge = '#8a9bb266'
 const boundaryInk = { Open: '#41dac180', Settlement: '#eab86680', Close: '#ff807e80' } as const
 // The indicator layers keep one colour each, apart from the candle and band inks.
 const vwapInk = '#eab866', volatilityInk = '#a9baff'
+// The event marker classes keep one ink each, apart from the candle and band inks.
+const markerInk: Record<MarkerKind, string> = { fill: bid, toxic: ask, large: vwapInk,
+  auction: volatilityInk, regime: '#c3a6ff' }
+const markerLabel: Record<MarkerKind, (threshold: number) => string> = { fill: () => 'Fill', toxic: () => 'Toxic',
+  large: threshold => `Large ≥${threshold}`, auction: () => 'Auction', regime: () => 'Regime' }
 const sides = ['BID', 'ASK'] as const
 export type Side = typeof sides[number]
 type Level = [number | null, number, number]
 type Row = [Side, number, number, number, number, string, [number, number, number][], number, number, number | null, number | null]
-export type Target = { event: number; spawn?: number; side?: Side; source?: 'event' }
+// A selection target: one MBO row, or one exact instant in nanoseconds from the
+// session open with the marker class that named it, which the sidecar resolves to
+// the print or the decision boundary that the marker stands for.
+export type Target = { event: number; spawn?: number; side?: Side; source?: 'event' } | { at: number; kind: MarkerKind; print?: number }
 export type Links = Record<'wick' | 'ladder' | 'tape' | 'queue' | 'probabilities', boolean>
 export type Selection = {
   pinned: boolean
@@ -44,7 +54,10 @@ export type Frame = TransportFrame & {
   tape: [number, string, number, number, number, number][]; bars: [UTCTimestamp, number, number, number, number, number, number][]
   curves: Record<Side, [number, number, number, number, number, number, number][]>
   interval: number; warmup: number[]; depth: number; markers: [UTCTimestamp, boolean][]
-  regimeChanges: Change[]
+  // The largest print of the day, which decides whether the large-trade class can
+  // fire at all, beside the transport's fixed threshold.
+  largestTrade: number
+  regimeChanges: Change[]; auctions: number[]
   profile?: Profile
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
@@ -290,7 +303,7 @@ function queue(f: Frame, selected?: Selection) {
   }
 }
 
-export function plots(select: (second: number) => void) {
+export function plots(select: (second: number) => void, marker?: (at: number, kind: MarkerKind, print?: number) => void) {
   const chart = createChart(document.getElementById('candles')!, {
     autoSize: true, handleScroll: false, handleScale: false,
     // Transparent, so the band canvas below the candles stays visible. The
@@ -313,25 +326,77 @@ export function plots(select: (second: number) => void) {
         maxValue: Math.max(info.priceRange.maxValue, vwapRange.maxValue),
       } }
     } })
-  function drawMarkers(f: Frame) {
+  // One marker pipeline for every class: one pack, one pass, one row per class.
+  // A drawn entry stays for the click test, so a marker selects its own instant
+  // and reports the class that named it.
+  let drawn: { at: number; kind: MarkerKind; print?: number; x: number; y: number }[] = []
+  function drawMarkers(f: Frame, display: Display, sizes?: LargeTrades) {
+    const rows = markerRows(display, markerAvailability(f))
+    drawn = []
+    if (!rows.length || !document.getElementById('markers')) return
     const { c, w, text } = surface('markers')
-    const scale = chart.timeScale()
-    const width = Math.min(5, Math.max(1, scale.options().barSpacing - .5))
-    for (const [time, toxic] of f.markers) {
-      const x = scale.timeToCoordinate(time)
-      if (x == null) continue
-      c.fillStyle = bid; c.fillRect(x-width/2, 3, width, 5)
-      if (toxic) { c.fillStyle = ask; c.fillRect(x-width/2, 13, width, 5) }
+    // The threshold stays on the transport value until the prints arrive, and a
+    // print after the playhead never counts toward it.
+    const threshold = sizes ? sizes.threshold(f.prints, f.largeTrade) : f.largeTrade
+    const { window, startMs, limit } = visibleView(f)
+    const firstX = chart.timeScale().logicalToCoordinate(0 as Logical)
+    const bars = chartOffsets(f.bars, startMs, limit)
+    const spacing = chart.timeScale().options().barSpacing
+    const width = markerWidth(spacing)
+    const pack = bars.length && firstX != null ? packMarkers([
+      ...outcomeMarkers(f.markers, startMs, limit),
+      ...(sizes ? sizes.markers(f.prints, threshold, window) : []),
+      ...auctionMarkers(f.auctions, limit),
+      ...regimeMarkers(f.regimeChanges, limit),
+    ], window, rows, { bars, firstX, barSpacing: spacing }) : []
+    // A mark stays left of the price axis, where the legend entries sit.
+    const right = Math.max(0, w - chart.priceScale('right').width())
+    for (const item of pack) {
+      const { x } = item
+      if (x < -width || x > right) continue
+      const y = markerRowTop + rows.indexOf(item.kind) * markerRowHeight
+      c.fillStyle = markerInk[item.kind]
+      c.fillRect(x - width/2, y, width, 5)
+      drawn.push({ ...item, y })
     }
     c.font = '10px system-ui'
-    text(w-12, 6, 'Fill', bid)
-    text(w-12, 16, 'Toxic', ask)
+    rows.forEach((kind, row) => text(w - 12, markerRowTop + 3 + row*markerRowHeight, markerLabel[kind](threshold), markerInk[kind]))
   }
   chart.subscribeClick(({ time }) => {
     if (typeof time === 'number') select(time)
   })
+  const strip = document.getElementById('markers')
+  function clickMarker(e: MouseEvent) {
+    if (!marker || !drawn.length || !strip) return
+    const box = strip.getBoundingClientRect()
+    const x = e.clientX - box.left, y = e.clientY - box.top
+    let best: typeof drawn[number] | undefined, gap = 4
+    for (const item of drawn) {
+      if (y < item.y - 2 || y > item.y + 7) continue
+      const distance = Math.abs(x - item.x)
+      if (distance <= gap) { best = item; gap = distance }
+    }
+    if (best) marker(best.at, best.kind, best.print)
+  }
+  strip?.addEventListener('click', clickMarker)
   function paneHeight(h: number) {
     return Math.max(0, h - chart.timeScale().height())
+  }
+  // The visible window through the playhead, which the trailing point carries, so
+  // a reached boundary draws even when no later trade arrives. The band layer
+  // reads the window in epoch milliseconds, and the strip in nanoseconds from the
+  // open, where the window keeps the playhead's exact instant.
+  function visibleView(f: Frame) {
+    const startMs = scrubPreviewMs(f.ms, f.time, 0)
+    const limit = Math.round(f.time * 1e9)
+    const range = chart.timeScale().getVisibleRange()
+    const x = chart.timeScale().logicalToCoordinate(f.bars.length as Logical)
+    const tail = x == null ? undefined : { at: startMs / 1000 + limit / 1e9, x }
+    const window = range && typeof range.from === 'number' && typeof range.to === 'number'
+      ? visibleWindow(range.from * 1000, range.to * 1000, startMs, limit)
+      : { from: (f.ms - startMs) * 1e6, to: limit }
+    const view: View = { from: startMs + window.from / 1e6, to: startMs + window.to / 1e6 }
+    return { view, window, tail, startMs, limit }
   }
   function node(at: number): Node | undefined {
     const x = chart.timeScale().timeToCoordinate(at as UTCTimestamp)
@@ -358,15 +423,7 @@ export function plots(select: (second: number) => void) {
     if (!f.bars.length || (!display.sessionBands && !display.regimeBands)) return
     const bottom = paneHeight(h)
     const right = Math.max(0, w - chart.priceScale('right').width())
-    const range = chart.timeScale().getVisibleRange()
-    // The candles stop at the last trade, so the visible range stops there too.
-    // Read the domain through the playhead, which the trailing point carries,
-    // so a reached boundary draws even when no later trade arrives.
-    const tailAt = f.ms / 1000
-    const x = chart.timeScale().logicalToCoordinate(f.bars.length as Logical)
-    const tail = x == null ? undefined : { at: tailAt, x }
-    const view: View = range && typeof range.from === 'number' && typeof range.to === 'number'
-      ? { from: range.from * 1000, to: Math.max(range.to, tailAt) * 1000 } : { from: f.ms, to: f.ms }
+    const { view, tail } = visibleView(f)
     if (display.regimeBands) {
       const start = scrubPreviewMs(f.ms, f.time, 0)
       for (const span of regimeSpans(f.regimeChanges, start, view, f.ms, true)) {
@@ -559,18 +616,20 @@ export function plots(select: (second: number) => void) {
   let previous: Frame | undefined
   let lastDisplay: Display | undefined
   let lastIndicators: Indicators | undefined
+  let lastSizes: LargeTrades | undefined
   let hadTail = false, wickLinked = false
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (!previous || !lastDisplay) return
-    if (!document.getElementById('markers')?.hidden) drawMarkers(previous)
+    drawMarkers(previous, lastDisplay, lastSizes)
     drawBands(previous, lastDisplay)
     drawVolume(previous, lastDisplay)
     drawIndicators(previous, lastDisplay, lastIndicators)
     drawProfile(previous, lastDisplay)
   })
   return {
-    draw(f: Frame, links: Links, display: Display, indicators?: Indicators) {
+    draw(f: Frame, links: Links, display: Display, indicators?: Indicators, sizes?: LargeTrades) {
       lastIndicators = indicators
+      lastSizes = sizes
       if (previous?.interval !== f.interval) {
         const format = (time: unknown) => clock(Math.round(Number(time)*1000)).slice(0, f.interval === 100 ? 10 : 8)
         chart.applyOptions({ localization: { timeFormatter: format }, timeScale: { tickMarkFormatter: format, tickMarkMaxCharacterLength: f.interval === 100 ? 13 : 10 } })
@@ -579,9 +638,11 @@ export function plots(select: (second: number) => void) {
         ? { color: '#a9baff', wickColor: '#a9baff' } : {}
       const latest = f.bars.at(-1)
       // Reserve one logical slot for the playhead without adding a moving
-      // whitespace point to the candle series on every frame.
-      const tail = !!latest && (display.sessionBands || display.regimeBands || display.vwap || display.volatility) &&
-        f.ms / 1000 > latest[0]
+      // whitespace point to the candle series on every frame. The marker strip
+      // needs that slot too, so recent marks stay left of the price axis.
+      const tail = !!latest && (display.sessionBands || display.regimeBands || display.vwap || display.volatility ||
+        markerRows(display, markerAvailability(f)).length > 0) &&
+        needsTail(latest[0], scrubPreviewMs(f.ms, f.time, 0), Math.round(f.time * 1e9))
       const same = previous?.interval === f.interval && previous.bars.length === f.bars.length &&
         previous.bars.at(-1)?.[0] === latest?.[0]
       if (!same) {
@@ -600,12 +661,13 @@ export function plots(select: (second: number) => void) {
         // keeps the same frame and the display captured here would be stale.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (previous === f && lastDisplay) {
+            drawMarkers(f, lastDisplay, lastSizes)
             drawBands(f, lastDisplay); drawVolume(f, lastDisplay); drawIndicators(f, lastDisplay, lastIndicators)
             drawProfile(f, lastDisplay)
           }
         }))
       }
-      if (display.markers) drawMarkers(f)
+      drawMarkers(f, display, sizes)
       drawBands(f, display)
       drawVolume(f, display)
       drawIndicators(f, display, indicators)
@@ -617,9 +679,11 @@ export function plots(select: (second: number) => void) {
       lastDisplay = display
     },
     remove() {
+      strip?.removeEventListener('click', clickMarker)
       previous = undefined
       lastDisplay = undefined
       lastIndicators = undefined
+      lastSizes = undefined
       chart.remove()
     },
   }

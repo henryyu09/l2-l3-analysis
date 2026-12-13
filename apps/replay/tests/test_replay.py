@@ -2,7 +2,7 @@ import numpy as np
 
 from apps.replay.day import STRIDE, checkpoint_rows, event, restore
 from apps.replay.inventory import NS
-from apps.replay.sidecar import Bars, outcome, print_archive
+from apps.replay.sidecar import Bars, auction_instants, outcome, print_archive
 from qsim.l3_recon import ActiveLabel, Book
 
 START = 1741644000 * NS
@@ -44,6 +44,17 @@ def test_checkpoint_seek_matches_linear_book_including_priority():
             resumed.apply(message)
     assert resumed.snapshot() == linear.snapshot()
     assert [o.order_id for o in resumed.bids[100]] == [2, 1]
+
+
+def test_auction_instants_mark_side_less_trade_prints_once():
+    # A side-less trade execution is the auction print. Regular trades carry a
+    # side, FILL rows carry the price but not the print, and a repeated instant
+    # collapses to one marker.
+    stamps = np.array([START, START, START + NS, START + 2 * NS, START + 3 * NS])
+    actions = np.array(['T', 'F', 'T', 'T', 'F'])
+    sides = np.array(['N', 'N', 'N', 'B', 'N'])
+    assert auction_instants(stamps, actions, sides, START) == [0.0, 1.0]
+    assert auction_instants(stamps, np.array(['A'] * 5), sides, START) == []
 
 
 def test_print_archive_packs_session_offsets_in_execution_order():
