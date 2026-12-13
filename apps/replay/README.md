@@ -216,6 +216,8 @@ Missing decisions, predictions and regime assignments appear as unavailable, not
 - **Queue** shows Bid, Ask or Both.
 - **Raw**, **Calibrated** and **Both** control both probability curves and the Inspector's class columns.
   In Both mode, solid lines and the chart's numeric values are calibrated, and dashed lines are raw.
+- **Session bands** and **Regime bands** add the two context layers described under Session and regime bands.
+  Both start off and each preset resets them to off.
 
 Choose a display preset in the header:
 
@@ -322,6 +324,32 @@ There is no visible-range profile, because visible-range volume would need trade
 There is no footprint or cluster view.
 POC and Value Area bounds are not saved as drawings.
 There is no multi-day profile.
+
+## Session and regime bands
+
+The wick panel draws two optional context layers behind the candles and the volume profile.
+Each layer has its own labelled checkbox in the display controls, so a keyboard user can turn it on without a pointer.
+Both toggles save with the other display controls for the dataset and day.
+A toggle repaints the layers without a day reload.
+
+The Session bands layer draws three hairlines at the true session instants of the loaded trading day.
+The open sits at 17:00 Chicago time on the prior date, which is the Globex open.
+The settlement sits at 15:00 Chicago time, the end of the CME settlement period for the day.
+The close sits at 16:00 Chicago time, before the daily maintenance break.
+The instants follow the America/Chicago zone rules, so a daylight saving change moves them by one hour in UTC.
+A trading date that falls on Saturday or Sunday has no session and draws no boundaries.
+Teal marks the open, gold marks the settlement and red marks the close.
+
+The Regime bands layer shades the regime that the day frames carry for each decision.
+Consecutive equal regimes merge into one span, and a hairline marks where the regime changes.
+A missing or unassigned regime leaves an unshaded gap, so the band never bridges it.
+Current exports assign one regime per session, so the band covers the loaded session in that regime.
+
+Both layers clip to the visible bar range and stop at the playhead.
+The chart domain reaches the playhead, so a boundary that falls after the last trade still draws once the playhead reaches it.
+A boundary after the playhead is not drawn, so scrubbing reveals the context in order.
+Changing the wick interval or resizing the panel keeps the layers aligned with the bars.
+A saved toggle that is not a boolean falls back to off for that layer only.
 
 ## Tape views
 

@@ -40,8 +40,9 @@ test('volume display fields round-trip and old settings gain defaults', () => {
   const { volumeBars, volumeProfile, valueArea, ...old } = presets.Default
   assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify(old))),
     { ...old, volumeBars: true, volumeProfile: false, valueArea: true })
+  // One invalid field falls back on its own and keeps the other saved fields.
   assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify({ ...day, volumeProfile: 'yes' }))),
-    presets.Default)
+    { ...day, volumeProfile: false })
   for (const preset of Object.values(presets)) {
     assert.equal(preset.volumeBars, true)
     assert.equal(preset.volumeProfile, false)

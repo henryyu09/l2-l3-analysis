@@ -14,12 +14,14 @@ export type Display = {
   mode: string; sort: string; minimum: string; sideFilter: string; aggressor: boolean; accumulated: boolean
   volumeBars: boolean; volumeProfile: boolean; valueArea: boolean
   profileRows: number; profileWidth: number
+  sessionBands: boolean; regimeBands: boolean
 }
 const defaults: Display = {
   interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
   mode: 'Tape', sort: 'Time', minimum: '', sideFilter: 'All', aggressor: true, accumulated: true,
   volumeBars: true, volumeProfile: false, valueArea: true,
   profileRows: PROFILE_ROWS_DEFAULT, profileWidth: PROFILE_WIDTH_DEFAULT,
+  sessionBands: false, regimeBands: false,
 }
 export const presets: Record<string, Display> = {
   Default: defaults,
@@ -36,6 +38,11 @@ function clampProfile(value: unknown, min: number, max: number, fallback: number
 export const clampProfileRows = (value: unknown) => clampProfile(value, PROFILE_ROWS_MIN, PROFILE_ROWS_MAX, PROFILE_ROWS_DEFAULT)
 export const clampProfileWidth = (value: unknown) => clampProfile(value, PROFILE_WIDTH_MIN, PROFILE_WIDTH_MAX, PROFILE_WIDTH_DEFAULT)
 
+// One invalid field falls back on its own, so the other saved fields survive.
+function toggle(value: unknown, fallback: boolean) {
+  return typeof value === 'boolean' ? value : fallback
+}
+
 export function loadDisplay(key: string, storage = () => window.localStorage): Display {
   try {
     const d = JSON.parse(storage().getItem(key) ?? 'null')
@@ -43,11 +50,11 @@ export function loadDisplay(key: string, storage = () => window.localStorage): D
         queues.includes(d.queue) && probabilities.includes(d.probability) && ['Tape','Bar','Spawn'].includes(d.mode) &&
         ['Time','Price','Size','Accumulated'].includes(d.sort) && ['All','Buy','Sell'].includes(d.sideFilter) &&
         typeof d.minimum === 'string' && validMinimum(d.minimum) &&
-        [d.markers, d.aggressor, d.accumulated].every(v => typeof v === 'boolean') &&
-        [d.volumeBars, d.volumeProfile, d.valueArea].every(v => v === undefined || typeof v === 'boolean'))
-      return { ...d, volumeBars: d.volumeBars ?? defaults.volumeBars,
-        volumeProfile: d.volumeProfile ?? defaults.volumeProfile, valueArea: d.valueArea ?? defaults.valueArea,
-        profileRows: clampProfileRows(d.profileRows), profileWidth: clampProfileWidth(d.profileWidth) }
+        [d.markers, d.aggressor, d.accumulated].every(v => typeof v === 'boolean'))
+      return { ...d, volumeBars: toggle(d.volumeBars, defaults.volumeBars),
+        volumeProfile: toggle(d.volumeProfile, defaults.volumeProfile), valueArea: toggle(d.valueArea, defaults.valueArea),
+        profileRows: clampProfileRows(d.profileRows), profileWidth: clampProfileWidth(d.profileWidth),
+        sessionBands: toggle(d.sessionBands, defaults.sessionBands), regimeBands: toggle(d.regimeBands, defaults.regimeBands) }
   } catch { /* Invalid JSON or unavailable storage. */ }
   return defaults
 }

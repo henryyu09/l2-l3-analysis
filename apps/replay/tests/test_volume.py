@@ -207,6 +207,7 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     replay.playing, replay.reveal, replay.speed = False, False, 1
     replay.source, replay.pinned, replay.session_only = 'time', None, False
     replay.coverage, replay.stream, replay.navigation = [], [], {}
+    replay.regimes = []
 
     frame = replay.frame()
     assert 'profile' not in frame

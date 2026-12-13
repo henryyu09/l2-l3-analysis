@@ -164,8 +164,10 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       <label><input type="checkbox" aria-label="Value area" disabled={!display.volumeProfile} checked={display.valueArea} onChange={() => update({ valueArea: !display.valueArea })}/> Value area</label>
       <label className={display.volumeProfile ? '' : 'opacity-50'}>Profile rows <input type="range" className="w-20" aria-label="Profile rows" min={PROFILE_ROWS_MIN} max={PROFILE_ROWS_MAX} step={1} disabled={!display.volumeProfile} value={display.profileRows} onChange={e => update({ profileRows: clampProfileRows(Number(e.target.value)) })}/> <span>{display.profileRows} rows</span></label>
       <label className={display.volumeProfile ? '' : 'opacity-50'}>Profile width <input type="range" className="w-20" aria-label="Profile width" min={PROFILE_WIDTH_MIN} max={PROFILE_WIDTH_MAX} step={1} disabled={!display.volumeProfile} value={display.profileWidth} onChange={e => update({ profileWidth: clampProfileWidth(Number(e.target.value)) })}/> <span>{display.profileWidth}%</span></label>
+      <label><input type="checkbox" aria-label="Session bands" checked={display.sessionBands} onChange={() => update({ sessionBands: !display.sessionBands })}/> Session bands</label>
+      <label><input type="checkbox" aria-label="Regime bands" checked={display.regimeBands} onChange={() => update({ regimeBands: !display.regimeBands })}/> Regime bands</label>
       {link('wick')}</h2><canvas id="markers" hidden={!display.markers}/>
-      <div className="wick-wrap"><div id="candles"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
+      <div className="wick-wrap"><canvas id="bands" className="wick-overlay bands"/><div id="candles"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
     <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>
       <div className="ladder"><canvas id="depth"/><div/></div></section>
     {frame ? <Tape frame={frame} links={links} link={link('tape')} select={t => control('select', t)} seek={seek} display={display} update={update}/> : <section className="row-span-2"/>}

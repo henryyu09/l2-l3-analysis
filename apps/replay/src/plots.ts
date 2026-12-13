@@ -1,7 +1,12 @@
+import { regimeSpans, sessionMarks, type Change, type View } from './bands.ts'
 import { clampProfileWidth, type Display } from './display.ts'
-import { CandlestickSeries, ColorType, createChart, type UTCTimestamp } from 'lightweight-charts'
+import { CandlestickSeries, ColorType, createChart, type Logical, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
+// Session and regime bands stay quiet: low alpha fills, one hairline per edge.
+const regimeFill: Record<string, string> = { high: '#3023331a', mid: '#342f211a', low: '#2039311a' }
+const fallbackFill = '#8a9bb214', spanEdge = '#8a9bb266'
+const boundaryInk = { Open: '#41dac180', Settlement: '#eab86680', Close: '#ff807e80' } as const
 const sides = ['BID', 'ASK'] as const
 export type Side = typeof sides[number]
 type Level = [number | null, number, number]
@@ -36,6 +41,7 @@ export type Frame = TransportFrame & {
   tape: [number, string, number, number, number, number][]; bars: [UTCTimestamp, number, number, number, number, number, number][]
   curves: Record<Side, [number, number, number, number, number, number, number][]>
   interval: number; depth: number; markers: [UTCTimestamp, boolean][]
+  regimeChanges: Change[]
   profile?: Profile
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
@@ -46,6 +52,14 @@ export function scrubPreviewMs(ms: number, time: number, scrub: number) {
   return startMs + Math.round(scrub * 1000)
 }
 export const barTime = (f: Frame) => (f.ms - f.ms % f.interval)/1000
+// One point on the chart's time axis. A boundary time usually falls between two
+// bars, and the chart has no coordinate for a time without a bar, so the mark
+// maps between its neighbours.
+type Node = { at: number; x: number }
+function interpolateX(before: Node, after: Node | undefined, at: number) {
+  return !after || after.at === before.at ? before.x
+    : before.x + (after.x - before.x) * (at - before.at) / (after.at - before.at)
+}
 const price = (px: number) => (px / 4).toFixed(2)
 export const volumeColors = { up: bid + 'b3', down: ask + 'b3', flat: muted + 'b3' } as const
 export function volumeDirection(bar: readonly number[]) {
@@ -276,7 +290,9 @@ function queue(f: Frame, selected?: Selection) {
 export function plots(select: (second: number) => void) {
   const chart = createChart(document.getElementById('candles')!, {
     autoSize: true, handleScroll: false, handleScale: false,
-    layout: { background: { type: ColorType.Solid, color: '#101722' }, textColor: muted, fontSize: 12 },
+    // Transparent, so the band canvas below the candles stays visible. The
+    // section background paints the same pane color.
+    layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: muted, fontSize: 12 },
     grid: { vertLines: { color: grid }, horzLines: { color: grid } },
     timeScale: { timeVisible: true, secondsVisible: true, borderVisible: false },
     rightPriceScale: { borderVisible: false },
@@ -302,6 +318,66 @@ export function plots(select: (second: number) => void) {
   })
   function paneHeight(h: number) {
     return Math.max(0, h - chart.timeScale().height())
+  }
+  function node(at: number): Node | undefined {
+    const x = chart.timeScale().timeToCoordinate(at as UTCTimestamp)
+    return x == null ? undefined : { at, x }
+  }
+  // The tail node is the playhead. It carries the domain past the last trade,
+  // so the trailing interval maps like any gap between bars.
+  function timeToX(bars: Frame['bars'], seconds: number, tail?: Node) {
+    let low = 0, high = bars.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (bars[middle][0] <= seconds) low = middle + 1
+      else high = middle
+    }
+    const index = Math.min(bars.length - 1, Math.max(0, low - 1))
+    const before = node(bars[index][0])
+    if (!before) return null
+    const next = bars[index + 1]
+    return interpolateX(before, next ? node(next[0]) : tail, seconds)
+  }
+  function drawBands(f: Frame, display: Display) {
+    if (!document.getElementById('bands')) return
+    const { c, w, h } = surface('bands')
+    if (!f.bars.length || (!display.sessionBands && !display.regimeBands)) return
+    const bottom = paneHeight(h)
+    const right = Math.max(0, w - chart.priceScale('right').width())
+    const range = chart.timeScale().getVisibleRange()
+    // The candles stop at the last trade, so the visible range stops there too.
+    // Read the domain through the playhead, which the trailing point carries,
+    // so a reached boundary draws even when no later trade arrives.
+    const tailAt = f.ms / 1000
+    const x = chart.timeScale().logicalToCoordinate(f.bars.length as Logical)
+    const tail = x == null ? undefined : { at: tailAt, x }
+    const view: View = range && typeof range.from === 'number' && typeof range.to === 'number'
+      ? { from: range.from * 1000, to: Math.max(range.to, tailAt) * 1000 } : { from: f.ms, to: f.ms }
+    if (display.regimeBands) {
+      const start = scrubPreviewMs(f.ms, f.time, 0)
+      for (const span of regimeSpans(f.regimeChanges, start, view, f.ms, true)) {
+        const from = timeToX(f.bars, span.start / 1000, tail)
+        const to = timeToX(f.bars, span.end / 1000, tail)
+        if (from == null || to == null) continue
+        const left = Math.max(0, from), stop = Math.min(right, Math.max(to, left + 1))
+        if (stop <= left) continue
+        c.fillStyle = regimeFill[span.regime] ?? fallbackFill
+        c.fillRect(left, 0, stop - left, bottom)
+        // One hairline marks a change that falls inside the visible range.
+        if (span.start > view.from) {
+          c.fillStyle = spanEdge
+          c.fillRect(Math.round(left), 0, 1, bottom)
+        }
+      }
+    }
+    if (display.sessionBands) {
+      for (const mark of sessionMarks(f.day.date, view, f.ms, true)) {
+        const x = timeToX(f.bars, mark.at / 1000, tail)
+        if (x == null || x > right + 1) continue
+        c.fillStyle = boundaryInk[mark.kind]
+        c.fillRect(Math.min(Math.round(x), Math.floor(right)), 0, 1, bottom)
+      }
+    }
   }
   function drawVolume(f: Frame, display: Display) {
     if (!document.getElementById('volumeBars')) return
@@ -364,9 +440,11 @@ export function plots(select: (second: number) => void) {
   }
   let previous: Frame | undefined
   let lastDisplay: Display | undefined
+  let hadTail = false, wickLinked = false
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (!previous || !lastDisplay) return
     if (!document.getElementById('markers')?.hidden) drawMarkers(previous)
+    drawBands(previous, lastDisplay)
     drawVolume(previous, lastDisplay)
     drawProfile(previous, lastDisplay)
   })
@@ -379,23 +457,33 @@ export function plots(select: (second: number) => void) {
       const highlight = (time: number) => links.wick && time === barTime(f)
         ? { color: '#a9baff', wickColor: '#a9baff' } : {}
       const latest = f.bars.at(-1)
-      const same = latest && previous?.interval === f.interval && previous.bars.at(-1)?.[0] === latest[0] && f.index >= previous.index
-      if (same) {
+      // Reserve one logical slot for the playhead without adding a moving
+      // whitespace point to the candle series on every frame.
+      const tail = !!latest && (display.sessionBands || display.regimeBands) && f.ms / 1000 > latest[0]
+      const same = previous?.interval === f.interval && previous.bars.length === f.bars.length &&
+        previous.bars.at(-1)?.[0] === latest?.[0]
+      if (!same) {
+        candles.setData(f.bars.map(([time, open, high, low, close]) => ({ time, open, high, low, close, ...highlight(time) })))
+      } else if (latest && (previous !== f || wickLinked !== links.wick)) {
         const [time, open, high, low, close] = latest
         candles.update({ time, open, high, low, close, ...highlight(time) })
-      } else {
-        candles.setData(f.bars.map(([time, open, high, low, close]) => ({ time, open, high, low, close, ...highlight(time) })))
-        chart.timeScale().fitContent()
-        // fitContent applies on the next chart render. Redraw the overlays
+      }
+      wickLinked = links.wick
+      if (!same || tail !== hadTail) {
+        hadTail = tail
+        if (latest) chart.timeScale().setVisibleLogicalRange({ from: 0, to: f.bars.length - 1 + Number(tail) })
+        // The range applies on the next chart render. Redraw the overlays
         // once that render settles, unless a newer frame has taken over.
         // Read the settings from lastDisplay, because a settings-only redraw
         // keeps the same frame and the display captured here would be stale.
-        // This deferred path needs a live chart, so the tests cannot cover it.
         requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (previous === f && lastDisplay) { drawVolume(f, lastDisplay); drawProfile(f, lastDisplay) }
+          if (previous === f && lastDisplay) {
+            drawBands(f, lastDisplay); drawVolume(f, lastDisplay); drawProfile(f, lastDisplay)
+          }
         }))
       }
       if (display.markers) drawMarkers(f)
+      drawBands(f, display)
       drawVolume(f, display)
       drawProfile(f, display)
       depth(f, previous?.depth !== f.depth, linked(links, 'ladder', f))

@@ -143,8 +143,9 @@ main .row-span-2 h2 { padding-inline: 6px; gap: 5px; }
   .queue-head .link { margin-left: 0; }
 }
 .wick-wrap { position: relative; flex: 1; min-height: 0; min-width: 0; }
-#candles { position: absolute; inset: 0; }
-.wick-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+#candles { position: absolute; inset: 0; z-index: 2; }
+.wick-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+.wick-overlay.bands { z-index: 1; }
 #markers { flex: none; height: 21px; }
 #markers[hidden] { display: none; }
 

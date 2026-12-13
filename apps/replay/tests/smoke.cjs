@@ -75,6 +75,24 @@ app.once('browser-window-created', (_, win) => {
         while (document.querySelector('.status .info button, .status [role=status]')) await new Promise(requestAnimationFrame)
       })
       assert.match(saved, /123456790-event\.csv$/)
+      win.webContents.setBackgroundThrottling(false)
+      await run(() => document.querySelector('[aria-label="Session bands"]').click())
+      const close = Date.UTC(2025, 2, 11, 21)
+      const bars = [4, 3, 2, 1].map(s => [close / 1000 - s, 100, 101, 99, 101, 1, 1])
+      async function closeVisible(ms) {
+        win.webContents.send('frame', JSON.stringify({ ...frame, bars, ms, time: 82800 + (ms - close) / 1000 }))
+        return run(async () => {
+          // Wait for the workspace draw, chart fit and deferred overlay repaint.
+          for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+          const canvas = document.getElementById('bands')
+          const pixels = canvas.getContext('2d').getImageData(0, 1, canvas.width, 1).data
+          return pixels.some((value, i) => i % 4 === 3 && value > 0)
+        })
+      }
+      assert.equal(await closeVisible(close - 1000), false)
+      assert.equal(await closeVisible(close - 500), false)
+      assert.equal(await closeVisible(close), true, 'Close after the last trade must be visible')
+      assert.equal(await closeVisible(close - 1000), false)
       console.log('Replay smoke passed')
     } catch (error) { console.error(error) }
     finally { app.quit() }

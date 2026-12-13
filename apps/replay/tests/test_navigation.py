@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 
 from apps.replay.inventory import NS
-from apps.replay.sidecar import Replay, navigation, neighbors
+from apps.replay.sidecar import Replay, navigation, neighbors, regime_spans
 
 
 def test_navigation_indexes_decisions_not_outcomes_or_bookmarks():
@@ -15,6 +15,15 @@ def test_navigation_indexes_decisions_not_outcomes_or_bookmarks():
     assert {k: v.tolist() for k, v in index.items()} == {
         'Fill': [1, 3], 'Toxic': [1], 'Large Trade': [2, 4], 'Regime Change': [2]}
     assert not navigation(labels, tape, probs.head(1))['Regime Change'].size
+
+
+def test_regime_spans_keep_missing_regimes_as_gaps():
+    probs = pl.DataFrame({'timestamp_ns': [3 * NS, 1 * NS, 1 * NS, 2 * NS],
+                          'regime': ['high', 'low', 'low', None]})
+    assert regime_spans(probs, 0) == [[1.0, 'low'], [2.0, None], [3.0, 'high']]
+    assert regime_spans(pl.DataFrame({'timestamp_ns': [NS], 'regime': ['mid']}), NS) == [[0.0, 'mid']]
+    # A leading missing regime adds no edge, so the layer shades nothing there.
+    assert regime_spans(pl.DataFrame({'timestamp_ns': [NS], 'regime': [None]}), NS) == []
 
 
 def test_neighbors_are_strict_and_bounded_at_nanosecond_precision():

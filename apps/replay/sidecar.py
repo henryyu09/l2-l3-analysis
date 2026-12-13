@@ -35,6 +35,18 @@ def navigation(labels, tape, probs):
     }
 
 
+def regime_spans(sides, start):
+    """Regime transitions for the band layer, in seconds from the session open.
+
+    Includes the leading decision and null edges, so a missing regime ends the
+    band instead of bridging it. Navigation keeps its own change list, because
+    an edge at the first decision is not a jump target.
+    """
+    rows = (sides.select('timestamp_ns', 'regime').sort('timestamp_ns')
+            .filter(pl.col('regime').ne_missing(pl.col('regime').shift())))
+    return [[(int(ts) - start) / NS, regime] for ts, regime in rows.iter_rows()]
+
+
 def neighbors(times, now, bounds, start):
     before = int(times.searchsorted(now)) - 1
     after = int(times.searchsorted(now, side='right'))
@@ -248,6 +260,7 @@ class Replay:
         self.spawns = self.sides['BID']['timestamp_ns'].to_numpy()
         if not np.array_equal(self.spawns, self.sides['ASK']['timestamp_ns'].to_numpy()):
             raise ValueError('Expected paired spawns')
+        self.regimes = regime_spans(self.sides['BID'], self.start)
         if np.any(self.spawns[HISTORY:] - self.spawns[:-HISTORY] < 2*NS):
             raise ValueError('Spawn cadence exceeds outcome window')
         self.prefix = cumulative(self.sides)
@@ -523,6 +536,7 @@ class Replay:
                             if p is not None]
         frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
+                    regimeChanges=self.regimes,
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
                     sessionOnly=self.session_only, largeTrade=LARGE_TRADE, firstEvent=int(self.ts.searchsorted(self.bounds[0])),
