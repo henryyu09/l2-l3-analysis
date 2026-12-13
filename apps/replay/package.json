@@ -1,0 +1,33 @@
+{
+  "name": "esh5-replay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "start": "npm run build && electron .",
+    "dev": "node electron/dev.mjs"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5",
+    "lightweight-charts": "^5",
+    "react": "^19",
+    "react-dom": "^19",
+    "zustand": "^5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "electron": "^40",
+    "tailwindcss": "^4",
+    "typescript": "^5.9",
+    "vite": "^7"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
