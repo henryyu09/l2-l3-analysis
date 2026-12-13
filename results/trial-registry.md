@@ -208,3 +208,11 @@ No quantum trial ran.
   - Mid: isotonic/isotonic/isotonic.
   - Pooled (low fallback): isotonic/isotonic/isotonic.
   - High: isotonic/Platt/isotonic.
+
+## Ticket 12 - 2026-12-13 UTC
+
+- One frozen ESH25 evaluation, no model selection, tuning or calibration updates.
+  Use the [Ticket 11 artifacts](frozen/manifest.json) at `80966ff` and the [predeclared Q20 gates](ticket12-bear-test-report.md).
+  Predict all eligible 1 s fill x 1 s adverse endpoints before joining outcomes once.
+  On 13,616,012 scored endpoints, joint Brier was 0.39808682 versus 0.49309139 for bear climatology, and the pooled toxic slope was 1.20649421.
+  Both gates passed.
