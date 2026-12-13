@@ -221,6 +221,8 @@ Missing decisions, predictions and regime assignments appear as unavailable, not
 - **VWAP** and **Realized volatility** add the two causal overlays described under Causal indicators.
   Both start off and each preset resets them to off.
   The window control next to the volatility toggle selects how many bars the deviation uses.
+- **Prior session levels** adds the three prior-session reference lines described under Prior session levels.
+  It starts off, saves with the day, and each preset resets it to off.
 - **Large trades**, **Auctions** and **Regime changes** add the three event marker classes described under Event markers.
   Each start off, each saves with the day, and each preset resets them to off.
   A class that the loaded day cannot produce does not appear.
@@ -270,7 +272,8 @@ Bars draw left from the right edge of the chart, inside the price axis side.
 Both sliders are disabled and dimmed while the volume profile is off.
 Numeric labels beside the sliders show the current row target and width percent.
 The legend at the top of the profile reads POC and the 70 percent Value Area bounds in points.
-The POC price is the centre of the POC row.
+The POC price is the most traded tick of the POC row and each bound is the outer traded tick of its own row.
+At the default 30 rows, the completed session's profile levels match the next session's carry lines.
 
 The profile uses trades from the Globex session start through the processed playhead only.
 It uses the same trade prefix as the tape and the volume bars.
@@ -304,6 +307,7 @@ The Value Area starts at the POC row.
 It expands to the larger neighbouring row until the included volume reaches at least 70 percent of the profile total.
 On a neighbour tie, it expands to both neighbours in one step and can pass 70 percent by that step.
 The Value Area is always one contiguous block of rows around the POC.
+A row at either end of the block that holds no trades adds no volume, so the block ends on rows that traded.
 
 Volume bars default on, volume profile defaults off and Value Area defaults on.
 Profile rows default to 30 and profile width defaults to 22 percent.
@@ -329,7 +333,36 @@ Scope is limited to the session-so-far profile.
 There is no visible-range profile, because visible-range volume would need trades after the playhead.
 There is no footprint or cluster view.
 POC and Value Area bounds are not saved as drawings.
-There is no multi-day profile.
+There is no multi-day profile, so today's chart carries only the prior session's three levels.
+
+## Prior session levels
+
+The Prior session levels control is off by default.
+Turn it on to carry the previous session's point of control and value-area bounds onto today's chart as three reference hairlines.
+The POC line is gold and both bounds are teal, as in the profile panel.
+Each line carries one label named for the prior trading date, such as `2025-03-10 POC 5994.00`.
+The lines draw under the candles and the labels draw over them, so a reference price never hides a traded one.
+A line spans the visible range up to the playhead and stops there.
+A line whose price is outside the visible price range draws no line and no label.
+
+The levels come from the prior session's own stored exports, never from the loaded day.
+The sidecar reads that session once, computes the POC and the Value Area, and caches them for the process lifetime.
+A seek, a toggle, a frame or a day reload never reads that session again, so no print of today can move a line.
+Every frame carries the three levels as integer ticks, as the print archive carries prices, so no float drift can move a line.
+
+The prior session is the nearest earlier stored date of the same dataset in the inventory.
+The inventory lists prepared day files and the weekday dates of converted files, so it holds no weekend date.
+A Monday therefore carries the previous Friday, and a weekday without a stored session, such as a holiday, is skipped the same way.
+The rows use the default 30-row profile binning, because the levels are computed once and do not follow the Profile rows setting.
+The POC line sits on the most traded tick of the POC row, and each bound sits on the outer traded tick of its own Value Area row.
+If you change the profile row count, the legend can show different prices from the carry lines.
+A carry line therefore sits on a price that traded, never on a half-tick row edge.
+The bounds use the same 70 percent expansion rule as the profile, so the value area always holds at least 70 percent of the prior session volume.
+The scan uses the same session filter as the replay, so a repeated snapshot row and a print at the next session open stay out of the levels.
+
+A dataset's first day has no earlier stored date, so the header reads No prior session, the control is absent and nothing draws.
+When the nearest earlier session holds no stored prints or is missing a converted file, the sidecar walks further back to the last earlier session that holds prints.
+When no earlier session holds prints, the header reads No prior session, the control is absent and nothing draws.
 
 ## Session and regime bands
 

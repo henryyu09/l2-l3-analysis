@@ -12,7 +12,7 @@ import polars as pl
 
 from qsim.frozen_model import load_manifest
 from qsim.l3_recon import RollingEventTracker, spawn_label
-from .day import CACHE, STRIDE, checkpoints, event, events, predictions, restore
+from .day import CACHE, STRIDE, checkpoints, event, events, predictions, restore, session_rows
 from .inventory import DATASETS, FROZEN, NS, discover, inventory
 
 FPS = 30
@@ -95,36 +95,46 @@ PROFILE_ROWS_MAX = 120
 
 
 def empty_profile():
-    return dict(rows=[], poc=None, vaLow=None, vaHigh=None, total=0)
+    return dict(rows=[], levels=None, total=0)
 
 
 def valid_profile_rows(target_rows):
     return type(target_rows) is int and PROFILE_ROWS_MIN <= target_rows <= PROFILE_ROWS_MAX
 
 
-def profile_from_ticks(ticks, first_tq, target_rows=PROFILE_ROWS):
-    # ticks holds traded volume per tick from first_tq. One ES tick is one
-    # price_tq unit (0.25 points), so row boundaries offset by half a tick.
-    # Grouping runs at frame build time from the exact tick volumes, so the
-    # target row count changes binning only and never the stored volumes.
+def tick_volumes(prices, sizes):
+    # Traded volume per tick, counted from the lowest traded tick. The histogram
+    # is the one binning input, so the live profile and the stored prior-session
+    # levels read the same volumes.
+    px = np.asarray(prices).astype(np.int64, copy=False)
+    sz = np.asarray(sizes).astype(np.int64, copy=False)
+    first = int(px.min())
+    return np.bincount(px - first, weights=sz,
+                       minlength=int(px.max()) - first + 1).astype(np.int64), first
+
+
+def row_bins(ticks, first_tq, target_rows):
+    # Group the exact tick volumes into rows and find the POC and the Value Area.
+    # One binning path serves the live profile and the stored prior-session
+    # levels, so a carry line groups ticks exactly as the profile panel does.
     if not valid_profile_rows(target_rows):
         raise ValueError('Invalid profile target rows')
     ticks = np.asarray(ticks, dtype=np.int64)
     active = np.flatnonzero(ticks)
     if not len(active):
-        return empty_profile()
+        return None
     lo, hi = int(active[0]), int(active[-1])
     ticks, first_tq = ticks[lo:hi+1], int(first_tq) + lo
     total = int(ticks.sum())
     width = max(1, round(len(ticks) / target_rows))
-    row_vol = np.add.reduceat(ticks, np.arange(0, len(ticks), width))
-    rows_count = len(row_vol)
-    poc = int(np.argmax(row_vol))
+    volumes = np.add.reduceat(ticks, np.arange(0, len(ticks), width))
+    count = len(volumes)
+    poc = int(np.argmax(volumes))
     va_lo = va_hi = poc
-    included = int(row_vol[poc])
-    while included * 100 < 70 * total and (va_lo > 0 or va_hi < rows_count - 1):
-        left = int(row_vol[va_lo-1]) if va_lo > 0 else -1
-        right = int(row_vol[va_hi+1]) if va_hi < rows_count - 1 else -1
+    included = int(volumes[poc])
+    while included * 100 < 70 * total and (va_lo > 0 or va_hi < count - 1):
+        left = int(volumes[va_lo-1]) if va_lo > 0 else -1
+        right = int(volumes[va_hi+1]) if va_hi < count - 1 else -1
         if left > right:
             va_lo -= 1
             included += left
@@ -135,16 +145,36 @@ def profile_from_ticks(ticks, first_tq, target_rows=PROFILE_ROWS):
             if va_lo > 0:
                 va_lo -= 1
                 included += left
-            if va_hi < rows_count - 1:
+            if va_hi < count - 1:
                 va_hi += 1
                 included += right
+    # A row at either end of the block that holds no trades adds no volume, so the
+    # block ends on rows that traded and every bound can name a traded tick.
+    while va_lo < poc and not volumes[va_lo]:
+        va_lo += 1
+    while va_hi > poc and not volumes[va_hi]:
+        va_hi -= 1
+    return dict(ticks=ticks, first_tq=first_tq, width=width, volumes=volumes,
+                poc=poc, va_lo=va_lo, va_hi=va_hi, total=total)
+
+
+def profile_from_ticks(ticks, first_tq, target_rows=PROFILE_ROWS):
+    # ticks holds traded volume per tick from first_tq. One ES tick is one
+    # price_tq unit (0.25 points), so row boundaries offset by half a tick.
+    # Grouping runs at frame build time from the exact tick volumes, so the
+    # target row count changes binning only and never the stored volumes. The
+    # completed profile matches the carry levels at the default 30 rows.
+    bins = row_bins(ticks, first_tq, target_rows)
+    if bins is None:
+        return empty_profile()
+    poc, vah, val = level_ticks(bins)
     rows = []
-    for i, volume in enumerate(row_vol):
-        low_tq = first_tq + i * width
-        high_tq = min(first_tq + len(ticks) - 1, low_tq + width - 1)
+    for i, volume in enumerate(bins['volumes']):
+        low_tq = bins['first_tq'] + i * bins['width']
+        high_tq = min(bins['first_tq'] + len(bins['ticks']) - 1, low_tq + bins['width'] - 1)
         rows.append([low_tq / 4 - 0.125, high_tq / 4 + 0.125, int(volume),
-                     1 if va_lo <= i <= va_hi else 0, 1 if i == poc else 0])
-    return dict(rows=rows, poc=poc, vaLow=rows[va_lo][0], vaHigh=rows[va_hi][1], total=total)
+                     1 if bins['va_lo'] <= i <= bins['va_hi'] else 0, 1 if i == bins['poc'] else 0])
+    return dict(rows=rows, levels=dict(poc=poc, vah=vah, val=val), total=bins['total'])
 
 
 def volume_profile(prices, sizes, count=None, target_rows=PROFILE_ROWS):
@@ -160,10 +190,8 @@ def volume_profile(prices, sizes, count=None, target_rows=PROFILE_ROWS):
         raise ValueError('Invalid profile target rows')
     if not count:
         return empty_profile()
-    px, sz = prices[:count].astype(np.int64, copy=False), sizes[:count].astype(np.int64, copy=False)
-    first = int(px.min())
-    ticks = np.bincount(px - first, weights=sz, minlength=int(px.max()) - first + 1)
-    return profile_from_ticks(ticks.astype(np.int64), first, target_rows)
+    ticks, first = tick_volumes(prices[:count], sizes[:count])
+    return profile_from_ticks(ticks, first, target_rows)
 
 
 class VolumeProfile:
@@ -197,6 +225,90 @@ class VolumeProfile:
                                        minlength=len(self.ticks)).astype(np.int64)
         self.count = count
         return profile_from_ticks(self.ticks, self.base, target_rows)
+
+
+def level_ticks(bins):
+    """Integer tick prices of the POC and the Value Area bounds.
+
+    Rows group ticks, so a row edge sits half a tick past the last tick it holds.
+    The POC names the most traded tick of the POC row and each bound names the
+    outer traded tick of its own row, so every level sits on a price that traded
+    and no float drift can move one. The legend and carry lines use this rule
+    but can differ if the profile uses a different row count.
+    """
+    def traded(row):
+        start = row * bins['width']
+        ticks = bins['ticks'][start:start+bins['width']]
+        found = np.flatnonzero(ticks)
+        return bins['first_tq'] + start + found, ticks[found]
+    at, sizes = traded(bins['poc'])
+    low, _ = traded(bins['va_lo'])
+    high, _ = traded(bins['va_hi'])
+    return int(at[sizes == sizes.max()][0]), int(high[-1]), int(low[0])
+
+
+def read_levels(session):
+    """Prior-session POC and Value Area in integer ticks, or None.
+
+    The levels come from that session's own stored exports, never from the
+    loaded day, so a print of today can never move a carry line. The rows use the
+    default profile row target, because the levels are computed once per stored
+    session and never follow the live rows setting. The scan shares the session
+    predicate of the replay, so a repeated snapshot row and a print at the next
+    session open stay out of the levels exactly as they stay out of the profile.
+    """
+    if not session.files or not all(path.is_file() for path in session.files):
+        return None
+    try:
+        trades = pl.concat([
+            pl.scan_parquet(path).select('ts_event', 'action', 'price_tq', 'size', 'flags')
+            .filter(session_rows(session) & (pl.col('action') == 'T'))
+            .select('price_tq', 'size')
+            for path in session.files]).collect()
+    except (OSError, pl.exceptions.PolarsError):
+        return None
+    if not len(trades):
+        return None
+    ticks, first = tick_volumes(trades['price_tq'].to_numpy(), trades['size'].to_numpy())
+    bins = row_bins(ticks, first, PROFILE_ROWS)
+    if bins is None:
+        return None
+    poc, vah, val = level_ticks(bins)
+    return dict(poc=poc, vah=vah, val=val)
+
+
+PRIOR = {}
+
+
+def stored_levels(session):
+    # One read per dataset, day and process, so playback and seeks never read a
+    # stored session again.
+    key = session.dataset, str(session.date)
+    if key not in PRIOR:
+        PRIOR[key] = read_levels(session)
+    return PRIOR[key]
+
+
+def prior_sessions(sessions, session):
+    # The same dataset's earlier stored dates, nearest first. The inventory lists
+    # prepared day files and weekday converted dates, so a Monday follows the
+    # previous Friday and a weekday without a stored session is skipped.
+    return sorted((item for item in sessions
+                   if item.dataset == session.dataset and item.date < session.date),
+                  key=lambda item: item.date, reverse=True)
+
+
+def prior_carry(sessions, session):
+    """The previous session's POC and Value Area for the carry lines, or None.
+
+    Skip missing files and empty sessions until an earlier session in the same
+    dataset has stored trades. Return None if no such session exists.
+    """
+    for prior in prior_sessions(sessions, session):
+        levels = stored_levels(prior)
+        if levels:
+            return dict(date=str(prior.date), **levels)
+    return None
 
 
 def outcome(label, filled, toxic, now, last_event, reveal):
@@ -300,12 +412,16 @@ def auction_instants(timestamps, actions, sides, start):
 
 
 class Replay:
-    def __init__(self, session, progress, cursor=None):
+    def __init__(self, session, progress, cursor=None, sessions=()):
         self.start, self.end = session.start, session.end
         _, self.symbol, self.instrument = DATASETS[session.dataset]
         progress('Verifying frozen model')
         start = monotonic()
         CACHE.mkdir(exist_ok=True)
+        # Prior-session levels are read once here and cached for the process, so
+        # no frame, seek or replay step ever computes them again.
+        progress('Loading prior session levels')
+        self.carry = prior_carry(sessions, session)
         manifest = load_manifest(FROZEN / 'manifest.json')
         probs = predictions(manifest, session.days, progress)
         progress('Matching outcomes')
@@ -635,7 +751,7 @@ class Replay:
                             if p is not None]
         frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index, prints=n,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
-                    regimeChanges=self.regimes, auctions=self.auctions,
+                    regimeChanges=self.regimes, auctions=self.auctions, carry=getattr(self, 'carry', None),
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
                     sessionOnly=self.session_only, largeTrade=LARGE_TRADE, largestTrade=self.largest,
@@ -720,10 +836,11 @@ class Loader:
     def load(self, day, cursor):
         clock = error = None
         try:
-            session = next((s for s in discover() if s.describe()['id'] == day), None)
+            sessions = list(discover())
+            session = next((s for s in sessions if s.describe()['id'] == day), None)
             if not session or not session.describe()['replay']:
                 raise ValueError('Tick replay unavailable for this session')
-            clock = Clock(Replay(session, self.update, cursor))
+            clock = Clock(Replay(session, self.update, cursor, sessions))
         except InterruptedError:
             pass
         except Exception as exc:

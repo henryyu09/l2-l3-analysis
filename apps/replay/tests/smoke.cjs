@@ -4,6 +4,7 @@ const path = require('node:path')
 const dir = process.argv[2]
 app.setPath('userData', dir)
 const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay: true }
+const other = { ...day, date: '2025-03-10', id: 'bear:2025-03-10' }
 const frame = {
   day, selection: { ns: '1741699200123456789', source: 'time' },
   index: 1, prints: 3, time: 0, ms: 1741699200123, speed: 1, playing: false, sessionOnly: false,
@@ -28,14 +29,14 @@ dialog.showErrorBox = (_, message) => { console.error(message); app.quit() }
 global.fetch = async (url, options) => {
   switch (new URL(url).pathname) {
     case '/health': return Response.json({ current })
-    case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }], model: 'test' })
-    case '/load': current = day.id; return Response.json({})
+    case '/inventory': return Response.json({ days: [{ ...day, replay: ++inventoryReads >= 3 }, other], model: 'test' })
+    case '/load': current = JSON.parse(options.body).day; return Response.json({})
     case '/prints': return new Response(prints.buffer, { headers: {
       'X-Replay-Day': day.id, 'X-Replay-Start': String(close - 120000),
     } })
     case '/control': commands.push(JSON.parse(options.body)); return Response.json(1)
     case '/frames': return new Response(new ReadableStream({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`))
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...frame, day: current === other.id ? other : day })}\n\n`))
     } }))
     default: throw Error(url)
   }
@@ -57,7 +58,7 @@ app.once('browser-window-created', (_, win) => {
         }
         const button = text => [...document.querySelectorAll('button')].find(b => b.textContent === text)
         await wait(() => document.querySelector('button.day'))
-        document.querySelector('button.day').click()
+        Array.from(document.querySelectorAll('button.day')).find(b => b.textContent.includes('2025-03-11')).click()
         await wait(() => document.body.innerText.includes('Inspector unavailable'))
         button('Retry').click()
         await wait(() => document.querySelector('footer'))
@@ -90,8 +91,12 @@ app.once('browser-window-created', (_, win) => {
       win.webContents.setBackgroundThrottling(false)
       await run(() => document.querySelector('[aria-label="Session bands"]').click())
       const bars = [4, 3, 2, 1].map(s => [close / 1000 - s, 100, 101, 99, 101, 1, 1])
+      // Prior-session levels ten points apart on the fitted price scale, which
+      // the fake prints stretch down to 75 points, so each line and each label
+      // lands on its own visible coordinate: 98.00, 88.00 and 78.00 points.
+      const levels = { date: '2025-03-10', poc: 352, vah: 392, val: 312 }
       async function closeVisible(ms) {
-        win.webContents.send('frame', JSON.stringify({ ...frame, bars, ms, time: 82800 + (ms - close) / 1000 }))
+        win.webContents.send('frame', JSON.stringify({ ...frame, carry: levels, bars, ms, time: 82800 + (ms - close) / 1000 }))
         return run(async () => {
           // Wait for the workspace draw, chart fit and deferred overlay repaint.
           for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
@@ -160,6 +165,129 @@ app.once('browser-window-created', (_, win) => {
       await run(async () => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame) })
       assert.deepEqual(commands.filter(c => c.action === 'select'),
         [{ action: 'select', value: { at: 82798000000000, kind: 'regime' } }])
+      // Prior-session levels: three hairlines under the candles and one label each
+      // above them. Scan the overlay rows for the gold POC ink and the teal bounds.
+      await run(() => document.querySelector('[aria-label="Session bands"]').click())
+      const cluster = found => found.reduce((out, y) => {
+        const last = out.at(-1)
+        if (last && y - last.at(-1) <= 1.5) last.push(y)
+        else out.push([y])
+        return out
+      }, []).map(group => group.reduce((a, b) => a + b) / group.length)
+      const carryInk = async () => {
+        const rows = await run(async () => {
+          for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+          const scan = (id, test) => {
+            const canvas = document.getElementById(id)
+            const scale = canvas.width / canvas.clientWidth
+            const { data, width, height } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height)
+            const found = []
+            for (let y = 0; y < height; y++) {
+              for (let x = 0; x < width; x++) {
+                const i = (y * width + x) * 4
+                if (data[i + 3] > 90 && test(data[i], data[i + 1], data[i + 2])) { found.push(y / scale); break }
+              }
+            }
+            return found
+          }
+          const gold = (r, g, b) => r > 150 && g > 120 && b < 140
+          const teal = (r, g, b) => g > 150 && b > 120 && r < 120
+          return { gold: scan('bands', gold), teal: scan('bands', teal),
+            poc: scan('carry', gold), bounds: scan('carry', teal) }
+        })
+        // A chip paints its level colour into the text, so one gold band names the
+        // POC and two teal bands name the Value Area bounds.
+        return { gold: cluster(rows.gold), teal: cluster(rows.teal),
+          poc: cluster(rows.poc), bounds: cluster(rows.bounds) }
+      }
+      assert.equal(await run(() => !document.querySelector('[aria-label="Prior session levels"]')), false)
+      await run(() => document.querySelector('[aria-label="Prior session levels"]').click())
+      let carry = await carryInk()
+      assert.equal(carry.gold.length, 1, 'POC line missing')
+      assert.equal(carry.teal.length, 2, 'Value Area lines missing')
+      // A higher price sits higher on the pane, so the bounds surround the POC.
+      assert.ok(carry.gold[0] > carry.teal[0] && carry.gold[0] < carry.teal[1], `carry order: ${carry}`)
+      // One label per level: the gold chip names the POC, the teal chips the
+      // Value Area bounds.
+      assert.equal(carry.poc.length, 1, 'POC label missing')
+      assert.equal(carry.bounds.length, 2, 'Value Area labels missing')
+      // Without VWAP the candle range excludes all three levels. No new frame
+      // should be necessary to clear them or restore their fitted coordinates.
+      await run(() => document.querySelector('[aria-label="VWAP"]').click())
+      assert.deepEqual(await carryInk(), { gold: [], teal: [], poc: [], bounds: [] }, 'stale carry after VWAP off')
+      await run(() => document.querySelector('[aria-label="VWAP"]').click())
+      assert.deepEqual(await carryInk(), carry, 'carry coordinates after VWAP refit')
+      await run(() => document.querySelector('[aria-label="Prior session levels"]').click())
+      carry = await carryInk()
+      assert.deepEqual(carry, { gold: [], teal: [], poc: [], bounds: [] }, 'carry drew while off')
+      // Capture actual path ends, not the last painted dash. Volume bars give
+      // independent candle centers on the same chart, including at browser zoom.
+      await run(() => {
+        document.querySelector('[aria-label="VWAP"]').click()
+        document.querySelector('[aria-label="Regime change markers"]').click()
+        const bands = document.getElementById('bands').getContext('2d')
+        const volume = document.getElementById('volumeBars').getContext('2d')
+        const line = bands.lineTo.bind(bands), rect = volume.fillRect.bind(volume)
+        bands.lineTo = (x, y) => { window.ends.push(x); line(x, y) }
+        volume.fillRect = (x, y, w, h) => {
+          if (w < 20) window.centers.push(x + w / 2)
+          rect(x, y, w, h)
+        }
+        window.ends = []; window.centers = []
+      })
+      const full = Array.from({ length: 150 }, (_, i) => [close / 1000 - 150 + i, 100, 101, 99, 101, 1, 1])
+      const checkEnd = async tail => {
+        await run(() => { window.ends = []; window.centers = [] })
+        const ms = close - (tail ? 0 : 1000)
+        win.webContents.send('frame', JSON.stringify({ ...frame, bars: full, ms, time: tail ? 82800 : 82799,
+          carry: { ...levels, poc: 400, vah: 404, val: 396 } }))
+        const { ends, centers } = await run(async () => {
+          for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame)
+          return { ends: window.ends.slice(-3), centers: window.centers.slice(-150) }
+        })
+        assert.equal(centers.length, 150)
+        assert.equal(ends.length, 3)
+        const last = centers.at(-1), step = last - centers.at(-2)
+        const expected = tail ? last + step : last
+        for (const x of ends) assert.ok(Math.abs(x - expected) < 0.1, `carry endpoint ${x}, expected ${expected}`)
+        return step
+      }
+      await run(() => document.querySelector('[aria-label="Prior session levels"]').click())
+      const spacing = await checkEnd(false)
+      assert.ok(await checkEnd(true) < spacing, 'carry did not reserve a playhead slot')
+      win.webContents.setZoomFactor(1.25)
+      await checkEnd(false)
+      await checkEnd(true)
+      win.webContents.setZoomFactor(1)
+      // A day without a prior session clears the ink while the control is still on.
+      win.webContents.send('frame', JSON.stringify({ ...frame, carry: null, bars, ms: close, time: 82800 }))
+      carry = await carryInk()
+      assert.deepEqual(carry, { gold: [], teal: [], poc: [], bounds: [] }, 'carry drew without a prior session')
+      assert.ok(await run(() => !document.querySelector('[aria-label="Prior session levels"]')))
+      assert.ok(await run(() => document.body.innerText.includes('No prior session')))
+      assert.equal(await run(() => JSON.parse(localStorage.getItem('replay:display:v1:bear:2025-03-11')).priorLevels), true)
+      frame.carry = levels
+      await win.loadURL(win.webContents.getURL())
+      await run(() => {
+        window.openDate = async date => {
+          const wait = async check => {
+            for (let i = 0; i < 180; i++) {
+              if (check()) return
+              await new Promise(requestAnimationFrame)
+            }
+            throw Error(document.body.innerText)
+          }
+          const button = () => [...document.querySelectorAll('button.day')].find(b => b.textContent.includes(date))
+          await wait(() => button() && !button().disabled)
+          button().click()
+          const toggle = () => document.querySelector('[aria-label="Prior session levels"]')
+          await wait(() => document.querySelector('header')?.textContent.includes(date) && toggle())
+          return toggle().checked
+        }
+      })
+      assert.equal(await run(() => window.openDate('2025-03-11')), true, 'reload must restore carry')
+      await run(() => [...document.querySelectorAll('button')].find(b => b.textContent === 'Open a day').click())
+      assert.equal(await run(() => window.openDate('2025-03-10')), false, 'carry leaked to another day')
       console.log('Replay smoke passed')
     } catch (error) {
       console.error(error)

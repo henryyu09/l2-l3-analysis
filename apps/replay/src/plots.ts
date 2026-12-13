@@ -1,4 +1,6 @@
 import { regimeSpans, sessionMarks, type Change, type View } from './bands.ts'
+import { carryAlpha, carryChip, carryEnd, carryLabels, carryMarks, carryPrice, type CarryMark, type Levels,
+  type PriorLevels } from './carry.ts'
 import { clampProfileWidth, type Display } from './display.ts'
 import { volatilityWindows, type Bars, type Indicators, type Sample } from './indicators.ts'
 import { auctionMarkers, chartOffsets, LargeTrades, markerAvailability, markerRowHeight, markerRowTop, markerRows, markerWidth,
@@ -44,7 +46,9 @@ export type TransportFrame = {
 }
 export type Profile = {
   rows: [number, number, number, number, number][]
-  poc: number | null; vaLow: number | null; vaHigh: number | null; total: number
+  // The POC and the Value Area bounds in integer ticks, from the same definition
+  // that the prior-session carry lines use.
+  levels: Levels | null; total: number
 }
 export type Frame = TransportFrame & {
   version: number; reveal: boolean; prints: number
@@ -58,6 +62,9 @@ export type Frame = TransportFrame & {
   // fire at all, beside the transport's fixed threshold.
   largestTrade: number
   regimeChanges: Change[]; auctions: number[]
+  // The prior session's POC and Value Area in integer ticks, or null when the
+  // dataset holds no earlier session to carry.
+  carry: PriorLevels | null
   profile?: Profile
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
@@ -417,10 +424,28 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     const next = bars[index + 1]
     return interpolateX(before, next ? node(next[0]) : tail, seconds)
   }
+  // Prior-session levels draw under the candles with the bands, so a reference
+  // price never hides a traded one. Their labels draw above the candles on
+  // #carry, because a chip over a candle body would read as a price mark.
+  function carryLines(marks: CarryMark[], c: CanvasRenderingContext2D, bottom: number, end: number) {
+    c.setLineDash([4, 4])
+    c.lineWidth = 1
+    for (const mark of marks) {
+      const y = candles.priceToCoordinate(mark.tick / 4)
+      if (y == null || y < 0 || y > bottom) continue
+      c.strokeStyle = mark.ink + carryAlpha
+      c.beginPath()
+      c.moveTo(0, Math.round(y) + .5)
+      c.lineTo(end, Math.round(y) + .5)
+      c.stroke()
+    }
+    c.setLineDash([])
+  }
   function drawBands(f: Frame, display: Display) {
     if (!document.getElementById('bands')) return
     const { c, w, h } = surface('bands')
-    if (!f.bars.length || (!display.sessionBands && !display.regimeBands)) return
+    const marks = carryMarks(f.carry, display.priorLevels)
+    if (!f.bars.length || (!display.sessionBands && !display.regimeBands && !marks.length)) return
     const bottom = paneHeight(h)
     const right = Math.max(0, w - chart.priceScale('right').width())
     const { view, tail } = visibleView(f)
@@ -448,6 +473,23 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
         c.fillStyle = boundaryInk[mark.kind]
         c.fillRect(Math.min(Math.round(x), Math.floor(right)), 0, 1, bottom)
       }
+    }
+    if (marks.length) {
+      const playhead = timeToX(f.bars, tail?.at ?? f.ms / 1000, tail)
+      carryLines(marks, c, bottom, carryEnd(playhead, right))
+    }
+  }
+  function drawCarry(f: Frame, display: Display) {
+    if (!document.getElementById('carry')) return
+    const { c, h, text } = surface('carry')
+    const marks = carryMarks(f.carry, display.priorLevels)
+    if (!marks.length || !f.bars.length) return
+    c.font = '10px system-ui'
+    for (const mark of carryLabels(marks, tick => candles.priceToCoordinate(tick / 4), paneHeight(h))) {
+      const width = c.measureText(mark.text).width
+      c.fillStyle = '#101722d9'
+      c.fillRect(4, mark.y - carryChip / 2, width + 8, carryChip)
+      text(8, mark.y, mark.text, mark.ink, 'left')
     }
   }
   function drawVolume(f: Frame, display: Display) {
@@ -484,11 +526,14 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     if (key === fitted) return
     fitted = key
     vwapRange = range
-    // The scale refits on the chart's next paint, so repaint the overlay once
-    // more with the coordinates that fit holds, unless a newer frame takes over.
+    // The scale refits on the next paint. Redraw the latest lines and labels
+    // with the new price coordinates even if playback is paused.
     chart.priceScale('right').setAutoScale(true)
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (previous && lastDisplay) drawIndicators(previous, lastDisplay, lastIndicators)
+      if (!previous || !lastDisplay) return
+      drawBands(previous, lastDisplay)
+      drawCarry(previous, lastDisplay)
+      drawIndicators(previous, lastDisplay, lastIndicators)
     }))
   }
   function drawIndicators(f: Frame, display: Display, indicators?: Indicators) {
@@ -600,11 +645,11 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       const width = widths[i] > 0 && widths[i] < 1 ? 1 : widths[i]
       c.fillRect(right - width, y0, width, y1 - y0)
     })
-    const pocRow = profile.poc != null ? profile.rows[profile.poc] : undefined
+    const levels = profile.levels
     const lines: [string, string][] = []
-    if (pocRow) lines.push([`POC ${((pocRow[0] + pocRow[1]) / 2).toFixed(2)}`, '#eab866'])
-    if (display.valueArea && profile.vaLow != null && profile.vaHigh != null)
-      lines.push([`VA 70% ${profile.vaLow.toFixed(2)}-${profile.vaHigh.toFixed(2)}`, bid])
+    if (levels) lines.push([`POC ${carryPrice(levels.poc)}`, '#eab866'])
+    if (display.valueArea && levels)
+      lines.push([`VA 70% ${carryPrice(levels.val)}-${carryPrice(levels.vah)}`, bid])
     if (!lines.length) lines.push(['Profile', muted])
     c.font = '10px system-ui'
     const textWidth = Math.max(...lines.map(([value]) => c.measureText(value).width))
@@ -622,6 +667,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     if (!previous || !lastDisplay) return
     drawMarkers(previous, lastDisplay, lastSizes)
     drawBands(previous, lastDisplay)
+    drawCarry(previous, lastDisplay)
     drawVolume(previous, lastDisplay)
     drawIndicators(previous, lastDisplay, lastIndicators)
     drawProfile(previous, lastDisplay)
@@ -641,7 +687,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       // whitespace point to the candle series on every frame. The marker strip
       // needs that slot too, so recent marks stay left of the price axis.
       const tail = !!latest && (display.sessionBands || display.regimeBands || display.vwap || display.volatility ||
-        markerRows(display, markerAvailability(f)).length > 0) &&
+        (display.priorLevels && !!f.carry) || markerRows(display, markerAvailability(f)).length > 0) &&
         needsTail(latest[0], scrubPreviewMs(f.ms, f.time, 0), Math.round(f.time * 1e9))
       const same = previous?.interval === f.interval && previous.bars.length === f.bars.length &&
         previous.bars.at(-1)?.[0] === latest?.[0]
@@ -662,13 +708,15 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (previous === f && lastDisplay) {
             drawMarkers(f, lastDisplay, lastSizes)
-            drawBands(f, lastDisplay); drawVolume(f, lastDisplay); drawIndicators(f, lastDisplay, lastIndicators)
+            drawBands(f, lastDisplay); drawCarry(f, lastDisplay); drawVolume(f, lastDisplay)
+            drawIndicators(f, lastDisplay, lastIndicators)
             drawProfile(f, lastDisplay)
           }
         }))
       }
       drawMarkers(f, display, sizes)
       drawBands(f, display)
+      drawCarry(f, display)
       drawVolume(f, display)
       drawIndicators(f, display, indicators)
       drawProfile(f, display)

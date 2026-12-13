@@ -82,3 +82,19 @@ test('bar selection floors UTC milliseconds without rounding to a later candle',
   assert.equal(barTime({ms: 1741701597399, interval: 100}), 1741701597.3)
   assert.equal(barTime({ms: 1741701597400, interval: 100}), 1741701597.4)
 })
+
+test('prior session levels save per day and fall back field by field', () => {
+  const saved = { ...presets.Default, priorLevels: true }
+  const days = { 'bear:2025-03-11': saved }
+  const storage = () => ({ getItem: key => key in days ? JSON.stringify(days[key]) : null })
+  // The toggle belongs to the day it was set on.
+  assert.equal(loadDisplay('bear:2025-03-11', storage).priorLevels, true)
+  assert.equal(loadDisplay('bear:2025-03-12', storage).priorLevels, false)
+  assert.equal(presets.Default.priorLevels, false)
+  // A saved value that is not a boolean falls back alone, as every toggle does.
+  for (const value of [null, 'on', 1, 'true']) {
+    const loaded = loadDisplay('x', () => ({ getItem: () => JSON.stringify({ ...saved, priorLevels: value }) }))
+    assert.equal(loaded.priorLevels, false)
+    assert.equal(loaded.volumeBars, saved.volumeBars)
+  }
+})

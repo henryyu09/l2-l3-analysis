@@ -66,10 +66,19 @@ def source(path):
                                         pl.col('order_id').cast(pl.UInt64), 'flags')
 
 
+def session_rows(session):
+    """The session predicate that every reader shares.
+
+    The exports repeat a midnight snapshot whose rows carry flag bit 32, so the
+    snapshot never reaches the book, the tape or the stored prior-session levels.
+    A print at the next session open belongs to the next session, never this one.
+    """
+    return (((pl.col('flags') & 32) == 0)
+            & pl.col('ts_event').is_between(session.start, session.end, closed='left'))
+
+
 def events(session):
-    return pl.concat([source(p).filter((pl.col('flags') & 32 == 0) &
-                                       pl.col('ts_event').is_between(session.start, session.end, closed='left'))
-                      for p in session.files]).collect()
+    return pl.concat([source(p).filter(session_rows(session)) for p in session.files]).collect()
 
 
 def event(row, symbol, instrument):

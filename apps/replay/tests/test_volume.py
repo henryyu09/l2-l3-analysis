@@ -13,12 +13,13 @@ def test_profile_poc_and_tied_value_area_expansion():
     sizes = np.array([10, 20, 40, 10, 10, 5, 5])
     profile = volume_profile(prices, sizes)
     assert [row[2] for row in profile['rows']] == [10, 20, 40, 10, 10, 5, 5]
-    assert profile['poc'] == 2 and profile['total'] == 100
+    assert [i for i, row in enumerate(profile['rows']) if row[4]] == [2] and profile['total'] == 100
     # 40 at the POC, then 20 on the larger left side gives 60.
     # Equal neighbours of 10 expand to both sides, giving 80 of 100.
     assert [row[3] for row in profile['rows']] == [1, 1, 1, 1, 0, 0, 0]
     assert [row[4] for row in profile['rows']] == [0, 0, 1, 0, 0, 0, 0]
-    assert profile['vaLow'] == 24.875 and profile['vaHigh'] == 25.875
+    # The levels name traded ticks: the POC at 102 and the bounds at 103 and 100.
+    assert profile['levels'] == dict(poc=102, vah=103, val=100)
     assert all(profile['rows'][i][1] == profile['rows'][i + 1][0]
                for i in range(len(profile['rows']) - 1))
     assert profile['rows'][0][0] == 24.875 and profile['rows'][-1][1] == 26.625
@@ -37,13 +38,13 @@ def test_profile_prefix_excludes_larger_future_trades():
     sizes = np.array([10, 30, 10, 999, 999])
     prefix = volume_profile(prices, sizes, 3)
     assert prefix == volume_profile(prices[:3], sizes[:3])
-    assert prefix['total'] == 50 and prefix['poc'] == 1
+    assert prefix['total'] == 50 and prefix['levels'] == dict(poc=101, vah=102, val=100)
     assert [row[2] for row in prefix['rows']] == [10, 30, 10]
     assert prefix['rows'][-1][1] == 25.625
     assert VolumeProfile(prices, sizes).through(3) == prefix
     full = volume_profile(prices, sizes)
     # At full range the row width is 3 ticks, so row 0 holds prices 100 to 102.
-    assert full['total'] == 2048 and full['poc'] == 0
+    assert full['total'] == 2048 and full['levels']['poc'] == 102
 
 
 def test_profile_rewind_shrinks_and_matches_fresh_prefixes():
@@ -55,7 +56,7 @@ def test_profile_rewind_shrinks_and_matches_fresh_prefixes():
         seen[count] = profile.through(count)
         assert seen[count] == volume_profile(prices, sizes, count)
     assert [seen[count]['total'] for count in (5, 4, 2, 0)] == [50, 40, 10, 0]
-    assert seen[0] == dict(rows=[], poc=None, vaLow=None, vaHigh=None, total=0)
+    assert seen[0] == dict(rows=[], levels=None, total=0)
     # Counts 5, 4 and 2 share the 100 to 104 range, so rows compare directly.
     for earlier, later in zip((2, 4), (4, 5)):
         assert all(a[2] <= b[2] for a, b in zip(seen[earlier]['rows'], seen[later]['rows']))
@@ -122,12 +123,12 @@ def test_profile_poc_and_value_area_recompute_on_grouped_rows():
     grouped = volume_profile(np.arange(100, 140), sizes, target_rows=10)
     assert len(grouped['rows']) == 10
     assert [row[2] for row in grouped['rows']][:3] == [40, 30, 48]
-    assert grouped['poc'] == 2 and grouped['total'] == 146
+    assert [i for i, row in enumerate(grouped['rows']) if row[4]] == [2] and grouped['total'] == 146
     assert [row[3] for row in grouped['rows']] == [1, 1, 1] + [0] * 7
     assert [row[4] for row in grouped['rows']] == [0, 0, 1] + [0] * 7
-    assert grouped['vaLow'] == 24.875 and grouped['vaHigh'] == 27.875
+    assert grouped['levels'] == dict(poc=108, vah=111, val=100)
     tied = volume_profile(np.array([100, 101, 102]), np.array([20, 20, 10]), target_rows=120)
-    assert tied['poc'] == 0
+    assert tied['levels']['poc'] == 100
 
 
 def test_profile_causal_at_non_default_granularity():
@@ -142,7 +143,7 @@ def test_profile_causal_at_non_default_granularity():
     # Seek past the two later trades and back with a target of 120 rows.
     forward = tracker.through(152, 120)
     assert forward == volume_profile(prices, sizes, 152, target_rows=120)
-    assert forward['total'] == 2148 and forward['rows'][forward['poc']][2] == 1998
+    assert forward['total'] == 2148 and forward['levels']['poc'] == 900
     back = tracker.through(150, 120)
     assert back == volume_profile(prices, sizes, 150, target_rows=120)
     assert len(back['rows']) == 150 and back['total'] == 150
@@ -219,10 +220,10 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     frame = replay.frame()
     assert frame['profile']['total'] == 4
     assert len(frame['profile']['rows']) == 30
-    assert frame['profile']['rows'][15][2] == 2 and frame['profile']['poc'] == 15
+    assert frame['profile']['rows'][15][2] == 2 and frame['profile']['levels']['poc'] == 250
     assert replay.profile.count == 3
     replay.profile_rows = 120
     frame = replay.frame()
     assert len(frame['profile']['rows']) == 150
-    assert frame['profile']['rows'][75][2] == 2 and frame['profile']['poc'] == 75
+    assert frame['profile']['rows'][75][2] == 2 and frame['profile']['levels']['poc'] == 250
 

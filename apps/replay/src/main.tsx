@@ -215,11 +215,14 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       <label className={display.volumeProfile ? '' : 'opacity-50'}>Profile width <input type="range" className="w-20" aria-label="Profile width" min={PROFILE_WIDTH_MIN} max={PROFILE_WIDTH_MAX} step={1} disabled={!display.volumeProfile} value={display.profileWidth} onChange={e => update({ profileWidth: clampProfileWidth(Number(e.target.value)) })}/> <span>{display.profileWidth}%</span></label>
       <label><input type="checkbox" aria-label="Session bands" checked={display.sessionBands} onChange={() => update({ sessionBands: !display.sessionBands })}/> Session bands</label>
       <label><input type="checkbox" aria-label="Regime bands" checked={display.regimeBands} onChange={() => update({ regimeBands: !display.regimeBands })}/> Regime bands</label>
+      {frame?.carry
+        ? <label><input type="checkbox" aria-label="Prior session levels" checked={display.priorLevels} onChange={() => update({ priorLevels: !display.priorLevels })}/> Prior session levels</label>
+        : frame && <span className="muted">No prior session</span>}
       <label><input type="checkbox" aria-label="VWAP" checked={display.vwap} onChange={() => update({ vwap: !display.vwap })}/> VWAP</label>
       <label><input type="checkbox" aria-label="Realized volatility" checked={display.volatility} onChange={() => update({ volatility: !display.volatility })}/> Realized volatility</label>
       <label className={display.volatility ? '' : 'opacity-50'}>Window {menu('Volatility window', 'volatilityWindow', Object.keys(volatilityWindows), !display.volatility)}</label>
       {link('wick')}</h2><canvas id="markers" hidden={!kinds.length} style={{ height: markerStripHeight(kinds.length) }}/>
-      <div className="wick-wrap"><canvas id="bands" className="wick-overlay bands"/><div id="candles"/><canvas id="indicators" className="wick-overlay"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
+      <div className="wick-wrap"><canvas id="bands" className="wick-overlay bands"/><div id="candles"/><canvas id="carry" className="wick-overlay"/><canvas id="indicators" className="wick-overlay"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
     <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>
       <div className="ladder"><canvas id="depth"/><div/></div></section>
     {frame ? <Tape frame={frame} links={links} link={link('tape')} select={t => control('select', t)} seek={seek} display={display} update={update}/> : <section className="row-span-2"/>}
