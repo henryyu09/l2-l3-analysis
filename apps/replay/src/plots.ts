@@ -5,6 +5,7 @@ import { clampProfileWidth, type Display } from './display.ts'
 import { volatilityWindows, type Bars, type Indicators, type Sample } from './indicators.ts'
 import { auctionMarkers, chartOffsets, LargeTrades, markerAvailability, markerRowHeight, markerRowTop, markerRows, markerWidth,
   needsTail, outcomeMarkers, packMarkers, regimeMarkers, visibleWindow, type MarkerKind } from './markers.ts'
+import { overlayInk, overlayLegend, overlaySteps, type OverlaySeries } from './overlay.ts'
 import { CandlestickSeries, ColorType, createChart, type AutoscaleInfo, type Logical, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
@@ -78,6 +79,9 @@ export type Frame = TransportFrame & {
   // The prior session's POC and Value Area in integer ticks, or null when the
   // dataset holds no earlier session to carry.
   carry: PriorLevels | null
+  // The loaded day's first traded price in tick quarters, the origin that the
+  // overlay day's change draws from. Null when the day holds no print.
+  openPrice: number | null
   profile?: Profile
   report: DayReport
 }
@@ -335,16 +339,20 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     rightPriceScale: { borderVisible: false },
   })
   // A trending session can hold a cumulative VWAP outside the candle range, so
-  // the price scale fits the visible overlay while its toggle is on.
+  // the price scale fits the visible overlay while its toggle is on. The
+  // normalized day overlay fits the same way: the axis keeps naming the loaded
+  // day's prices, but it must hold the line that the overlay draws.
   let vwapRange: { minValue: number; maxValue: number } | undefined
+  let overlayRange: { minValue: number; maxValue: number } | undefined
   const candles = chart.addSeries(CandlestickSeries, { upColor: bid, downColor: ask,
     wickUpColor: bid, wickDownColor: ask, borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .25 },
     autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => {
         const info = base()
-      if (!info?.priceRange || !vwapRange) return info
+      const ranges = [vwapRange, overlayRange].filter(range => !!range)
+      if (!info?.priceRange || !ranges.length) return info
       return { ...info, priceRange: {
-        minValue: Math.min(info.priceRange.minValue, vwapRange.minValue),
-        maxValue: Math.max(info.priceRange.maxValue, vwapRange.maxValue),
+        minValue: Math.min(info.priceRange.minValue, ...ranges.map(range => range.minValue)),
+        maxValue: Math.max(info.priceRange.maxValue, ...ranges.map(range => range.maxValue)),
       } }
     } })
   // One marker pipeline for every class: one pack, one pass, one row per class.
@@ -438,6 +446,18 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     const next = bars[index + 1]
     return interpolateX(before, next ? node(next[0]) : tail, seconds)
   }
+  // A step names a chart bar, and a shorter overlay day closes between two of
+  // them. A fraction of a bar has no coordinate of its own, so it interpolates
+  // between the coordinates of the bars on either side.
+  function stepX(bar: number) {
+    const first = Math.floor(bar)
+    const before = chart.timeScale().logicalToCoordinate(first as Logical)
+    if (before == null) return null
+    const fraction = bar - first
+    if (!fraction) return before
+    const after = chart.timeScale().logicalToCoordinate((first + 1) as Logical)
+    return after == null ? before : before + (after - before) * fraction
+  }
   // Prior-session levels draw under the candles with the bands, so a reference
   // price never hides a traded one. Their labels draw above the candles on
   // #carry, because a chip over a candle body would read as a price mark.
@@ -459,10 +479,22 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     if (!document.getElementById('bands')) return
     const { c, w, h } = surface('bands')
     const marks = carryMarks(f.carry, display.priorLevels)
-    if (!f.bars.length || (!display.sessionBands && !display.regimeBands && !marks.length)) return
+    if (!f.bars.length) {
+      fit('overlay', undefined)
+      return
+    }
     const bottom = paneHeight(h)
     const right = Math.max(0, w - chart.priceScale('right').width())
-    const { view, tail } = visibleView(f)
+    const { view, tail, startMs, limit } = visibleView(f)
+    // The overlay rides this canvas, so the stylesheet keeps today's candles on
+    // top of it. Its change maps onto the loaded day's own open price, and the
+    // price axis therefore keeps naming the loaded day's prices.
+    const steps = overlaySteps(lastOverlay, { base: (f.openPrice ?? 0) / 4,
+      bars: chartOffsets(f.bars, startMs, limit) }, !!display.overlay)
+    if (!display.sessionBands && !display.regimeBands && !marks.length && !steps.length) {
+      fit('overlay', undefined)
+      return
+    }
     if (display.regimeBands) {
       const start = scrubPreviewMs(f.ms, f.time, 0)
       for (const span of regimeSpans(f.regimeChanges, start, view, f.ms, true)) {
@@ -492,13 +524,58 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       const playhead = timeToX(f.bars, tail?.at ?? f.ms / 1000, tail)
       carryLines(marks, c, bottom, carryEnd(playhead, right))
     }
+    if (!steps.length) {
+      fit('overlay', undefined)
+      return
+    }
+    // Fit the scale to the drawn segment before the line draws, so the overlay
+    // never leaves the pane. One hairline at a quiet alpha keeps it a reference.
+    let low = Infinity, high = -Infinity
+    for (const step of steps) {
+      low = Math.min(low, step.price)
+      high = Math.max(high, step.price)
+    }
+    fit('overlay', { minValue: low, maxValue: high })
+    c.save()
+    c.beginPath()
+    c.rect(0, 0, right, bottom)
+    c.clip()
+    c.strokeStyle = overlayInk + 'b3'
+    c.lineWidth = 1
+    c.lineJoin = 'round'
+    c.beginPath()
+    let stroking = false
+    for (const step of steps) {
+      const x = stepX(step.bar)
+      const y = candles.priceToCoordinate(step.price)
+      if (x == null || y == null) {
+        stroking = false
+        continue
+      }
+      if (stroking) c.lineTo(x, y)
+      else {
+        c.moveTo(x, y)
+        stroking = true
+      }
+    }
+    c.stroke()
+    c.restore()
   }
+  // The carry canvas holds the chips that draw above the candles: one label per
+  // prior-session level and the single legend line of the day overlay.
   function drawCarry(f: Frame, display: Display) {
     if (!document.getElementById('carry')) return
     const { c, h, text } = surface('carry')
     const marks = carryMarks(f.carry, display.priorLevels)
-    if (!marks.length || !f.bars.length) return
+    const legend = overlayLegend(lastOverlay, !!display.overlay && f.openPrice != null)
+    if (!f.bars.length || (!marks.length && !legend)) return
     c.font = '10px system-ui'
+    if (legend) {
+      const width = c.measureText(legend).width
+      c.fillStyle = '#101722d9'
+      c.fillRect(4, 2, width + 8, 15)
+      text(8, 9, legend, overlayInk, 'left')
+    }
     for (const mark of carryLabels(marks, tick => candles.priceToCoordinate(tick / 4), paneHeight(h))) {
       const width = c.measureText(mark.text).width
       c.fillStyle = '#101722d9'
@@ -534,12 +611,15 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
   // Causal overlays: VWAP on the price scale and realized volatility in its own
   // strip above the volume band. The strip keeps a zero baseline, so a
   // volatility value never reads as a price.
-  let fitted = ''
-  function fitVwap(range: { minValue: number; maxValue: number } | undefined) {
+  // One fit per fitted layer, so a repaint with the same range keeps the scale
+  // it already has and only a changed range refits the axis.
+  const fitted = { vwap: '', overlay: '' }
+  function fit(which: keyof typeof fitted, range: { minValue: number; maxValue: number } | undefined) {
     const key = range ? `${range.minValue}:${range.maxValue}` : ''
-    if (key === fitted) return
-    fitted = key
-    vwapRange = range
+    if (key === fitted[which]) return
+    fitted[which] = key
+    if (which === 'vwap') vwapRange = range
+    else overlayRange = range
     // The scale refits on the next paint. Redraw the latest lines and labels
     // with the new price coordinates even if playback is paused.
     chart.priceScale('right').setAutoScale(true)
@@ -548,13 +628,14 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       drawBands(previous, lastDisplay)
       drawCarry(previous, lastDisplay)
       drawIndicators(previous, lastDisplay, lastIndicators)
+      drawProfile(previous, lastDisplay)
     }))
   }
   function drawIndicators(f: Frame, display: Display, indicators?: Indicators) {
     if (!document.getElementById('indicators')) return
     const { c, w, h, text } = surface('indicators')
     if (!indicators || (!display.vwap && !display.volatility) || !f.bars.length) {
-      fitVwap(undefined)
+      fit('vwap', undefined)
       return
     }
     const windowBars = volatilityWindows[display.volatilityWindow]
@@ -608,7 +689,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       low = Math.min(low, sample.value)
       high = Math.max(high, sample.value)
     }
-    fitVwap(low <= high ? { minValue: low, maxValue: high } : undefined)
+    fit('vwap', low <= high ? { minValue: low, maxValue: high } : undefined)
     c.save()
     c.beginPath()
     c.rect(0, 0, right, bottom)
@@ -676,6 +757,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
   let lastDisplay: Display | undefined
   let lastIndicators: Indicators | undefined
   let lastSizes: LargeTrades | undefined
+  let lastOverlay: OverlaySeries | undefined
   let hadTail = false, wickLinked = false
   chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
     if (!previous || !lastDisplay) return
@@ -687,9 +769,10 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
     drawProfile(previous, lastDisplay)
   })
   return {
-    draw(f: Frame, links: Links, display: Display, indicators?: Indicators, sizes?: LargeTrades) {
+    draw(f: Frame, links: Links, display: Display, indicators?: Indicators, sizes?: LargeTrades, overlay?: OverlaySeries) {
       lastIndicators = indicators
       lastSizes = sizes
+      lastOverlay = overlay
       if (previous?.interval !== f.interval) {
         const format = (time: unknown) => clock(Math.round(Number(time)*1000)).slice(0, f.interval === 100 ? 10 : 8)
         chart.applyOptions({ localization: { timeFormatter: format }, timeScale: { tickMarkFormatter: format, tickMarkMaxCharacterLength: f.interval === 100 ? 13 : 10 } })
@@ -701,7 +784,8 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       // whitespace point to the candle series on every frame. The marker strip
       // needs that slot too, so recent marks stay left of the price axis.
       const tail = !!latest && (display.sessionBands || display.regimeBands || display.vwap || display.volatility ||
-        (display.priorLevels && !!f.carry) || markerRows(display, markerAvailability(f)).length > 0) &&
+        (display.priorLevels && !!f.carry) || (!!display.overlay && !!lastOverlay) ||
+        markerRows(display, markerAvailability(f)).length > 0) &&
         needsTail(latest[0], scrubPreviewMs(f.ms, f.time, 0), Math.round(f.time * 1e9))
       const same = previous?.interval === f.interval && previous.bars.length === f.bars.length &&
         previous.bars.at(-1)?.[0] === latest?.[0]
@@ -746,6 +830,7 @@ export function plots(select: (second: number) => void, marker?: (at: number, ki
       lastDisplay = undefined
       lastIndicators = undefined
       lastSizes = undefined
+      lastOverlay = undefined
       chart.remove()
     },
   }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { create } from 'zustand'
@@ -15,6 +15,7 @@ import { failed, idle, retryOnce, type Operation, type Retry } from './retry'
 import { SessionReport } from './Report'
 import { HelpDialog, StatusBar, type Job } from './Status'
 import { PROFILE_ROWS_MAX, PROFILE_ROWS_MIN, PROFILE_WIDTH_MAX, PROFILE_WIDTH_MIN, clampProfileRows, clampProfileWidth, depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
+import { overlayDays, overlayPick, type OverlaySeries } from './overlay'
 import './style.css'
 
 type Day = {
@@ -34,6 +35,7 @@ declare global {
       cancel(): Promise<void>
       control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean, number]): Promise<number>
       prints(): Promise<{ day: string | null; open: number; data: ArrayBuffer | Uint8Array }>
+      overlay(day: string): Promise<OverlaySeries>
       subscribe(listener: (json: string) => void): () => void
       screenshot(name: string): Promise<boolean>
       save(name: string, content: string): Promise<void>
@@ -73,8 +75,8 @@ function Controls({ onHelp }: { onHelp(): void }) {
 const controls = controlQueue(window.replay.control, error => usePlayback.setState({ error }))
 const { control } = controls
 
-function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
-  day: Day; model: string | null; sidecar: string; job?: Job
+function Workspace({ day, days, model, sidecar, job, run, retryNow, home, browse }: {
+  day: Day; days: Day[]; model: string | null; sidecar: string; job?: Job
   run(operation: Operation): Promise<boolean>; retryNow(): void; home(): void; browse(): void
 }) {
   const { frame, error, links, inspect, tab, retry } = usePlayback()
@@ -102,6 +104,14 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
   const key = `replay:display:v1:${day.id}`
   const [display, setDisplay] = useState(() => loadDisplay(key))
   const displayRef = useRef(display)
+  // Only an earlier prepared day of this dataset can be overlaid, and the saved
+  // choice stands only while the picker still offers it.
+  const earlier = overlayDays(days, day)
+  const picked = overlayPick(earlier, display.overlay)
+  const pickedRef = useRef({ id: picked, generation: 0 })
+  useLayoutEffect(() => {
+    pickedRef.current = { id: picked, generation: pickedRef.current.generation + 1 }
+  }, [picked])
   const sides = display.queue === 'Both' ? ['BID', 'ASK'] : [display.queue.toUpperCase()]
   const available = markerAvailability(frame)
   const kinds = markerRows(display, available)
@@ -134,7 +144,7 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
     displayRef.current = display
     linksRef.current = links
     window.dispatchEvent(new Event('resize'))
-  }, [links, rail, display])
+  }, [links, rail, display, picked])
   useEffect(() => {
     const view = plots(second => { if (linksRef.current.wick) seek(second) },
       // A marker names an exact instant in nanoseconds from the session open and
@@ -146,6 +156,30 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
     // The day's prints arrive once, and only when an indicator toggle asks for
     // them, so a default workspace never pays for the overlays.
     let asking = false, failed = ''
+    // The overlay series arrives once per selected day, so a seek, a repaint or
+    // a display change never asks the sidecar for it again. A new choice clears
+    // the last choice's error and asks afresh, and a reply or a failure that
+    // belongs to a choice the user has left never reaches the screen.
+    let overlay: OverlaySeries | undefined, asked = -1
+    const unavailable = 'Overlay day unavailable.'
+    function syncOverlay() {
+      const { id, generation } = pickedRef.current
+      if (generation === asked) return
+      asked = generation
+      overlay = undefined
+      if (usePlayback.getState().error === unavailable) usePlayback.setState({ error: undefined })
+      if (!id) return
+      void window.replay.overlay(id).then(reply => {
+        if (!live || pickedRef.current.generation !== generation || reply.day !== id) return
+        overlay = reply
+        schedule()
+      }).catch(() => {
+        // A refused or unreadable day reports once for the choice that asked for
+        // it, and reselecting that day asks again.
+        if (!live || pickedRef.current.generation !== generation) return
+        usePlayback.setState({ error: unavailable })
+      })
+    }
     function load(toggles: string) {
       asking = true
       void window.replay.prints().then(reply => {
@@ -178,7 +212,8 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
         usePlayback.setState({ error: undefined })
       }
       if (!indicators && !asking && !failed && (display.vwap || display.volatility || display.largeTrades)) load(toggles)
-      view.draw(latest, linksRef.current, display, indicators, sizes)
+      syncOverlay()
+      view.draw(latest, linksRef.current, display, indicators, sizes, overlay)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
     const off = window.replay.subscribe(json => {
@@ -229,6 +264,12 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       {frame?.carry
         ? <label><input type="checkbox" aria-label="Prior session levels" checked={display.priorLevels} onChange={() => update({ priorLevels: !display.priorLevels })}/> Prior session levels</label>
         : frame && <span className="muted">No prior session</span>}
+      {earlier.length
+        ? <label>Overlay day <select aria-label="Overlay day" value={picked} onChange={e => update({ overlay: e.target.value })}>
+            <option value="">None</option>
+            {earlier.map(item => <option key={item.id} value={item.id}>{item.date}</option>)}
+          </select></label>
+        : frame && <span className="muted">No earlier day to overlay</span>}
       <label><input type="checkbox" aria-label="VWAP" checked={display.vwap} onChange={() => update({ vwap: !display.vwap })}/> VWAP</label>
       <label><input type="checkbox" aria-label="Realized volatility" checked={display.volatility} onChange={() => update({ volatility: !display.volatility })}/> Realized volatility</label>
       <label className={display.volatility ? '' : 'opacity-50'}>Window {menu('Volatility window', 'volatilityWindow', Object.keys(volatilityWindows), !display.volatility)}</label>
@@ -474,7 +515,7 @@ function App() {
   const openDay = (day: Day) => { void attempt({ kind: 'load', day, cursor: store.load(day.id)?.cursor }) }
   const browser = <Browser days={days} current={status?.current} open={openDay} busy={busy} />
   if (workspace && current) return <>
-    <Workspace key={current.id} day={current} model={inventory.data?.model ?? null} sidecar={sidecar} job={job}
+    <Workspace key={current.id} day={current} days={days} model={inventory.data?.model ?? null} sidecar={sidecar} job={job}
       run={attempt} retryNow={retryNow}
       home={() => { save(); setWorkspace(false) }} browse={() => drawer.current?.showModal()} />
     <dialog ref={drawer}>

@@ -312,6 +312,84 @@ def prior_carry(sessions, session):
     return None
 
 
+OVERLAY_INTERVAL = 1000
+OVERLAYS = {}
+OVERLAY_LOCK = Lock()
+
+
+def read_overlay(session):
+    """One stored session as a normalized close series, or None.
+
+    Every bar close is stated as a fraction of that session's own first traded
+    price, so two sessions of different price compare by shape alone. Each close
+    carries the offset of its own last print from the session open, which is what
+    aligns the series with the loaded day: the wall clock of the second day never
+    enters it, and a playhead inside a second cannot see that second's close.
+    """
+    if not session.files or not all(path.is_file() for path in session.files):
+        return None
+    try:
+        # Ties keep the export order, so simultaneous prints stay chronological.
+        trades = pl.concat([
+            pl.scan_parquet(path).select('ts_event', 'action', 'price_tq', 'flags')
+            .filter(session_rows(session) & (pl.col('action') == 'T'))
+            .select('ts_event', 'price_tq')
+            for path in session.files]).collect().sort('ts_event', maintain_order=True)
+    except (OSError, pl.exceptions.PolarsError):
+        return None
+    if not len(trades):
+        return None
+    stamps = trades['ts_event'].to_numpy() - int(session.start)
+    prices = trades['price_tq'].to_numpy()
+    bars = Bars(stamps, prices, OVERLAY_INTERVAL)
+    # Each bar closes on the last print before the next bar starts, and that print
+    # carries the close's own instant. Using the bar start would show it too early.
+    stops = np.r_[bars.first[1:], len(prices)] - 1
+    open_tq = float(prices[0])
+    return dict(day=f'{session.dataset}:{session.date}', date=str(session.date),
+                bars=[[int(stamps[stop]), round(float(prices[stop]) / open_tq - 1, 6)]
+                      for stop in stops])
+
+
+def overlay_series(session):
+    # Serialize cache misses across request threads. Retry failed reads on reselection.
+    key = session.dataset, str(session.date)
+    with OVERLAY_LOCK:
+        if key not in OVERLAYS:
+            series = read_overlay(session)
+            if series is None:
+                return None
+            OVERLAYS[key] = series
+        return OVERLAYS[key]
+
+
+def overlay_target(sessions, loaded, day):
+    """The earlier stored session that one overlay request names.
+
+    Only an earlier date of the same dataset can be overlaid. The loaded day
+    itself and every later date are refused, because their data has not been
+    reached in a research view.
+    """
+    if not isinstance(day, str) or ':' not in day:
+        raise ValueError('Invalid overlay day')
+    dataset, date = day.split(':', 1)
+    if dataset != loaded.dataset or not date < str(loaded.date):
+        raise ValueError('Overlay day is not an earlier session')
+    session = next((item for item in sessions
+                    if item.dataset == dataset and str(item.date) == date), None)
+    if session is None:
+        raise ValueError('Unknown overlay day')
+    return session
+
+
+def overlay_page(sessions, loaded, day):
+    """The reply for one overlay request: the normalized series of one day."""
+    series = overlay_series(overlay_target(sessions, loaded, day))
+    if series is None:
+        raise ValueError('Overlay day has no stored prints')
+    return series
+
+
 def outcome(label, filled, toxic, now, last_event, reveal):
     if not reveal:
         if label.fill_time_ns < 0:
@@ -549,6 +627,9 @@ def fill_p(row, series):
 class Replay:
     def __init__(self, session, progress, cursor=None, sessions=()):
         self.start, self.end = session.start, session.end
+        # The day keeps its own session and the discovered sessions, so an
+        # overlay request resolves an earlier day without a second inventory scan.
+        self.session, self.sessions = session, tuple(sessions)
         _, self.symbol, self.instrument = DATASETS[session.dataset]
         progress('Verifying frozen model')
         start = monotonic()
@@ -597,6 +678,9 @@ class Replay:
         # The largest print of the day decides whether the large-trade class can
         # ever fire, so the header offers no toggle that cannot produce a mark.
         self.largest = int(trade_sizes.max()) if trade_sizes.size else 0
+        # The first traded price of the session, which an overlay day's change
+        # maps onto. A day without a print has no origin and draws no overlay.
+        self.open_price = int(self.tape['price_tq'][0]) if len(self.tape) else None
         self.volume = np.r_[0, trade_sizes.cumsum()]
         self.profile = VolumeProfile(
             self.tape['price_tq'].to_numpy(), trade_sizes)
@@ -979,6 +1063,7 @@ class Replay:
         frame = dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index, prints=n,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
                     regimeChanges=self.regimes, auctions=self.auctions, carry=getattr(self, 'carry', None),
+                    openPrice=self.open_price,
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
                     report=self.report(),
@@ -1189,6 +1274,15 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 return
+            if self.path == '/overlay':
+                clock = loader.clock
+                if not clock:
+                    return self.send_error(404)
+                # Resolve the earlier day under the clock lock, then read its
+                # stored exports without it, so a frame is never held back.
+                with clock.changed:
+                    loaded, sessions = clock.day.session, clock.day.sessions
+                return self.respond(overlay_page(sessions, loaded, **command))
             if self.path != '/control' or not loader.clock:
                 return self.send_error(404)
             version = loader.clock.control(command)

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('replay', {
   cancel: () => ipcRenderer.invoke('cancel'),
   slice: (day, format, request) => ipcRenderer.invoke('slice', day, format, request),
   prints: () => ipcRenderer.invoke('prints'),
+  overlay: day => ipcRenderer.invoke('overlay', day),
   control: (action, value) => ipcRenderer.invoke('control', action, value),
   screenshot: name => ipcRenderer.invoke('screenshot', name),
   save: (name, content) => ipcRenderer.invoke('save', name, content),

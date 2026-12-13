@@ -92,6 +92,14 @@ async function start() {
     if (!day || !Number.isSafeInteger(open)) throw new Error('Invalid session prints')
     return { day, open, data: await response.arrayBuffer() }
   })
+  // The overlay day is another session, so it names its own day id here.
+  ipcMain.handle('overlay', async (event, day) => {
+    trusted(event)
+    if (typeof day !== 'string' || !dayId.test(day)) throw new Error('Invalid overlay day')
+    const response = await request('/overlay', { method: 'POST', body: JSON.stringify({ day }) })
+    if (!response.ok) throw new Error('Cannot read the overlay day')
+    return response.json()
+  })
   ipcMain.handle('cancel', async event => {
     trusted(event)
     const response = await request('/cancel', { method: 'POST' })

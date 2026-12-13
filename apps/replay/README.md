@@ -264,6 +264,8 @@ Missing decisions, predictions and regime assignments appear as unavailable, not
   The window control next to the volatility toggle selects how many bars the deviation uses.
 - **Prior session levels** adds the three prior-session reference lines described under Prior session levels.
   It starts off, saves with the day, and each preset resets it to off.
+- **Overlay day** adds the second day described under Multi-day overlay.
+  It starts at None, saves with the day, and each preset resets it to None.
 - **Large trades**, **Auctions** and **Regime changes** add the three event marker classes described under Event markers.
   Each start off, each saves with the day, and each preset resets them to off.
   A class that the loaded day cannot produce does not appear.
@@ -405,6 +407,31 @@ A dataset's first day has no earlier stored date, so the header reads No prior s
 When the nearest earlier session holds no stored prints or is missing a converted file, the sidecar walks further back to the last earlier session that holds prints.
 When no earlier session holds prints, the header reads No prior session, the control is absent and nothing draws.
 
+## Multi-day overlay
+
+The **Overlay day** picker draws one earlier session over the wick chart as a single translucent close line.
+It starts at None, and None draws nothing and requests nothing.
+The picker lists only earlier prepared days of the same dataset, nearest first, because a later day would show data that the loaded replay has not reached.
+Each day saves its own choice with its other display controls, and a saved choice that the picker no longer offers falls back to None alone.
+
+Both days are measured from their own session open, so two days compare by shape without price-axis distortion.
+The line height is the overlay day's percentage change from its open, and the loaded day's own open price gives that change its place on the chart.
+The loaded day's candles keep their prices, and the price axis always names the loaded day's prices.
+The axis range grows while the line would leave the pane, and clearing the overlay returns the chart to the single-day axis.
+One legend line states the rule, such as `2025-03-10 · % change from open`.
+
+The overlay follows the playhead at the same elapsed time since the session open, never the wall clock, so two sessions of different length line up at their opens.
+A scrub therefore advances or rewinds the overlay to the same elapsed session time.
+A shorter overlay day ends at its own session close, and the line stops there even between two loaded bars, so it never runs into the loaded day's empty tail.
+The line draws above the session and regime bands, behind the candles and below the volume profile, at a low alpha with one hairline, and it clips to the visible range.
+
+The sidecar reads the overlay day's own stored exports and states one close per second.
+Each close carries the exact number of nanoseconds from the session open to its last print.
+The renderer shows only closes at or before the playhead and ignores replies from earlier selections.
+The sidecar caches successful series by dataset and day for the life of the process.
+If a read fails or the day has no prints, the header reports Overlay day unavailable.
+Clear the selection and select the day again to retry the read.
+
 ## Session and regime bands
 
 The wick panel draws two optional context layers behind the candles and the volume profile.
@@ -544,6 +571,7 @@ It accepts a command only from the app window main frame and validates a file na
 One clock drives the panels in a CSS grid.
 The stream targets 30 frames per second and sends bounded snapshots rather than an unbounded tape.
 The one larger transfer is the indicator archive, which the renderer fetches once for the loaded day and only while an overlay is on.
+The day overlay is the second, read once for the selected day and kept while that day stays loaded.
 The renderer keeps one frame ahead during play and coalesces draws on animation frames.
 At high speeds, intermediate events may pass between draws, but the book still processes every intervening event.
 Step through individual events for inspection.

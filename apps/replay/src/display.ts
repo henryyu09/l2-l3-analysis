@@ -19,6 +19,8 @@ export type Display = {
   sessionBands: boolean; regimeBands: boolean
   vwap: boolean; volatility: boolean; volatilityWindow: VolatilityWindow
   largeTrades: boolean; auctions: boolean; regimeChanges: boolean; priorLevels: boolean
+  // The overlay day as a day id, or an empty string while the overlay is off.
+  overlay: string
 }
 const defaults: Display = {
   interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
@@ -28,6 +30,7 @@ const defaults: Display = {
   sessionBands: false, regimeBands: false,
   vwap: false, volatility: false, volatilityWindow: '20 bars',
   largeTrades: false, auctions: false, regimeChanges: false, priorLevels: false,
+  overlay: '',
 }
 export const presets: Record<string, Display> = {
   Default: defaults,
@@ -53,6 +56,12 @@ function windowOf(value: unknown, fallback: VolatilityWindow) {
   return typeof value === 'string' && value in volatilityWindows ? value as VolatilityWindow : fallback
 }
 
+// The overlay names another day of the same dataset, so an invalid record falls
+// back to off and the loaded day keeps its own single-day axis.
+function overlayOf(value: unknown) {
+  return typeof value === 'string' && /^[a-z0-9_-]+:\d{4}-\d{2}-\d{2}$/.test(value) ? value : defaults.overlay
+}
+
 export function loadDisplay(key: string, storage = () => window.localStorage): Display {
   try {
     const d = JSON.parse(storage().getItem(key) ?? 'null')
@@ -69,7 +78,7 @@ export function loadDisplay(key: string, storage = () => window.localStorage): D
         volatilityWindow: windowOf(d.volatilityWindow, defaults.volatilityWindow),
         largeTrades: toggle(d.largeTrades, defaults.largeTrades), auctions: toggle(d.auctions, defaults.auctions),
         regimeChanges: toggle(d.regimeChanges, defaults.regimeChanges),
-        priorLevels: toggle(d.priorLevels, defaults.priorLevels) }
+        priorLevels: toggle(d.priorLevels, defaults.priorLevels), overlay: overlayOf(d.overlay) }
   } catch { /* Invalid JSON or unavailable storage. */ }
   return defaults
 }

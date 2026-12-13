@@ -83,6 +83,23 @@ test('bar selection floors UTC milliseconds without rounding to a later candle',
   assert.equal(barTime({ms: 1741701597400, interval: 100}), 1741701597.4)
 })
 
+test('the overlay day saves per day and falls back to off alone', () => {
+  // Volume bars start on, so saving them off proves the other fields survive.
+  const saved = { ...presets.Default, volumeBars: false, overlay: 'bear:2025-03-10' }
+  const days = { 'bear:2025-03-11': saved }
+  const storage = () => ({ getItem: key => key in days ? JSON.stringify(days[key]) : null })
+  // The choice belongs to the day it was set on, and the presets keep it off.
+  assert.equal(loadDisplay('bear:2025-03-11', storage).overlay, 'bear:2025-03-10')
+  assert.equal(loadDisplay('bear:2025-03-12', storage).overlay, '')
+  assert.equal(presets.Default.overlay, '')
+  // A saved value that is not a day id falls back alone, as every field does.
+  for (const value of [null, 7, 'toggle', 'bear', 'bear:2025-3-10']) {
+    const loaded = loadDisplay('x', () => ({ getItem: () => JSON.stringify({ ...saved, overlay: value }) }))
+    assert.equal(loaded.overlay, '')
+    assert.equal(loaded.volumeBars, saved.volumeBars)
+  }
+})
+
 test('prior session levels save per day and fall back field by field', () => {
   const saved = { ...presets.Default, priorLevels: true }
   const days = { 'bear:2025-03-11': saved }

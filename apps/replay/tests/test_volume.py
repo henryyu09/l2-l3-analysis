@@ -197,6 +197,8 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
                                 'price_tq': [100, 250, 399], 'size': [1, 2, 1], 'acc': [1, 1, 2]})
     # The largest print of the day, which the header reads for the large-trade class.
     replay.largest = int(replay.tape['size'].max())
+    # The first traded price of the session, which an overlay day maps onto.
+    replay.open_price = int(replay.tape['price_tq'][0])
     replay.profile = VolumeProfile(np.array([100, 250, 399]), np.array([1, 2, 1]))
     replay.bars = {1000: BarsStub()}
     replay.interval, replay.depth, replay.markers, replay.volume_profile = 1000, 5, False, False
@@ -217,6 +219,7 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
 
     frame = replay.frame()
     assert 'profile' not in frame
+    assert frame['openPrice'] == 100
     assert replay.profile.count == 0
     replay.volume_profile = True
     # Three trades span 300 ticks, so the two targets group them differently.
