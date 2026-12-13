@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { loadDisplay, presets } from '../src/display.ts'
-import { profileShade, profileWidths, volumeBarHeight, volumeColors, volumeDirection } from '../src/plots.ts'
+import { clampProfileRows, clampProfileWidth, loadDisplay, presets } from '../src/display.ts'
+import { profileLegendX, profileMaxWidth, profileShade, profileWidths, volumeBarHeight, volumeColors, volumeDirection } from '../src/plots.ts'
 
 test('volume bars color by direction with the theme accents', () => {
   assert.equal(volumeDirection([0, 100, 110, 90, 105, 50, 3]), 'up')
@@ -46,5 +46,55 @@ test('volume display fields round-trip and old settings gain defaults', () => {
     assert.equal(preset.volumeBars, true)
     assert.equal(preset.volumeProfile, false)
     assert.equal(preset.valueArea, true)
+  }
+})
+
+test('profile rows and width round-trip, default when absent and reset by presets', () => {
+  const storage = value => () => ({ getItem: () => value })
+  const day = { ...presets.Default, profileRows: 120, profileWidth: 50, minimum: '5' }
+  assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify(day))), day)
+  const { profileRows, profileWidth, ...old } = presets.Default
+  assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify(old))),
+    { ...old, profileRows: 30, profileWidth: 22 })
+  for (const preset of Object.values(presets)) {
+    assert.equal(preset.profileRows, 30)
+    assert.equal(preset.profileWidth, 22)
+  }
+})
+
+test('profile rows and width clamp out-of-range numbers and fall back when corrupt', () => {
+  assert.equal(clampProfileRows(5), 10)
+  assert.equal(clampProfileRows(999), 120)
+  assert.equal(clampProfileRows(30.4), 30)
+  assert.equal(clampProfileRows(30.6), 31)
+  assert.equal(clampProfileWidth(0), 10)
+  assert.equal(clampProfileWidth(500), 50)
+  assert.equal(clampProfileWidth(22.4), 22)
+  assert.equal(clampProfileWidth(22.6), 23)
+  for (const value of ['40', null, undefined, true, NaN, {}, []]) {
+    assert.equal(clampProfileRows(value), 30)
+    assert.equal(clampProfileWidth(value), 22)
+  }
+  const storage = value => () => ({ getItem: () => value })
+  const kept = { ...presets.Default, minimum: '7' }
+  assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify({ ...kept, profileRows: 999, profileWidth: 1 }))),
+    { ...kept, profileRows: 120, profileWidth: 10 })
+  assert.deepEqual(loadDisplay('bear:day', storage(JSON.stringify({ ...kept, profileRows: 'high', profileWidth: null }))),
+    kept)
+})
+
+test('profile width percent and legend placement stay inside the chart', () => {
+  assert.equal(profileMaxWidth(1000, 22), 220)
+  assert.equal(profileMaxWidth(1000, 50), 500)
+  assert.equal(profileMaxWidth(1000, 10), 100)
+  assert.equal(profileMaxWidth(800, undefined), 176)
+  assert.equal(profileLegendX(306, 184, 170), 122)
+  // A 368px wick canvas is the expanded-Inspector width at the 1100px minimum window.
+  for (const w of [368, 625, 1460]) {
+    for (const percent of [10, 22, 50]) {
+      const right = w - 62, maxWidth = profileMaxWidth(w, percent), textWidth = 170
+      const x = profileLegendX(right, maxWidth, textWidth)
+      assert.ok(x >= 8 && x + textWidth + 8 <= w, 'legend inside at w=' + w + ' percent=' + percent + ' x=' + x)
+    }
   }
 })

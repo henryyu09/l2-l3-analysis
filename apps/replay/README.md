@@ -213,6 +213,14 @@ Rows in the Value Area are teal when the Value Area control is on.
 Rows outside the Value Area are slate.
 The Value Area control is on by default.
 It applies only while the profile is on, and its checkbox is disabled until then.
+The Profile rows slider sets the target row count from 10 to 120.
+It defaults to 30 rows, which is the previous fixed target.
+The Profile width slider sets the widest profile bar as a percent of the wick chart width.
+It ranges from 10 percent to 50 percent and defaults to 22 percent.
+The 22 percent default keeps the previous drawn fraction, which was 22 percent of the chart width subject to a 60 to 190 pixel clamp.
+Bars draw left from the right edge of the chart, inside the price axis side.
+Both sliders are disabled and dimmed while the volume profile is off.
+Numeric labels beside the sliders show the current row target and width percent.
 The legend at the top of the profile reads POC and the 70 percent Value Area bounds in points.
 The POC price is the centre of the POC row.
 
@@ -222,19 +230,26 @@ Future trades never affect the rows, the POC or the Value Area.
 The sidecar keeps tick-exact traded volume per price and adjusts it by the trade delta on each seek.
 A backward seek subtracts the trades after the new playhead.
 No day reload occurs on seek, toggle or interval change.
+Changing profile rows sends a five element display command with the new target row count.
+The sidecar groups the exact tick volumes at frame build time, so no day reload occurs on a rows change either.
+Changing profile width is render only and sends no display command.
+Legacy three element display commands default the profile off and 30 rows.
+Legacy four element display commands default to 30 rows.
 
 Binning is tick-exact first.
 One tick is one price unit in the source data, which is 0.25 points.
 Let the span be the highest traded tick minus the lowest traded tick plus one in the prefix.
 Rows group consecutive ticks from the lowest traded tick.
-The row width in ticks is max(1, round(span / 30)), with Python round ties to even.
+The row width in ticks is max(1, round(span / target rows)), with Python round ties to even.
+Target rows is the Profile rows setting, from 10 to 120 with a default of 30.
 The row count is the ceiling of span divided by the row width.
 The last row can hold fewer ticks than the row width.
-The row count therefore targets about 30 and is not always exactly 30.
+The row count therefore targets the chosen row count and is not always exact.
 Row boundaries sit half a tick beyond the first and last tick in the row, so adjacent rows touch.
 Rows with no trades inside the span stay in the profile with zero volume.
 Zero-volume ticks at the edge of the span do not extend the profile.
 
+The POC and Value Area recompute on the grouped rows at the chosen granularity.
 The POC is the row with the most traded volume in the prefix.
 On a tie, the lowest such row is the POC.
 The Value Area starts at the POC row.
@@ -243,15 +258,22 @@ On a neighbour tie, it expands to both neighbours in one step and can pass 70 pe
 The Value Area is always one contiguous block of rows around the POC.
 
 Volume bars default on, volume profile defaults off and Value Area defaults on.
-All three settings save with the other display controls for the dataset and day.
-Older saved settings without these fields load with those defaults.
-Presets reset all three fields to the defaults.
+Profile rows default to 30 and profile width defaults to 22 percent.
+All five settings save with the other display controls for the dataset and day under the display settings key.
+Saved numeric values outside the slider ranges clamp to the nearest bound.
+Saved values that are not finite numbers fall back to the defaults for that field only.
+Older saved settings without the new fields load with 30 rows and 22 percent.
+Presets reset profile rows and profile width to 30 and 22 percent, as presets reset all display controls.
 
 On the March 11, 2025 prototype tape from the UTC file (1,039,020 trades), one-shot VolumeProfile.through costs were 0.87 ms for a 103,902-trade step, about 3.2 to 4.1 ms for 416,000 to 520,000-trade steps and 7.6 ms for a full-day catch-up.
 Those timings are UTC-file tape timings, not Globex session timings.
 Production session filtering for that session yields 1,052,388 trades (22,372 from March 10 + 1,030,016 from March 11).
 Playback-size steps of 1,000 trades cost about 0.03 ms each.
 Rebuilding a profile from scratch for comparison cost 0.63 ms at 10 percent of the day, 3.8 ms at 50 percent and 7.9 ms at the full day.
+At the maximum 120 row target on the same UTC tape, the tick span is 472 ticks and grouping produces 118 rows.
+Median grouping cost in profile_from_ticks was 0.012 ms at 10 rows, 0.022 ms at 30 rows and 0.066 ms at 120 rows.
+One-shot full day through cost was 7.7 ms at 120 rows, dominated by the 1,039,020 trade tick delta rather than grouping.
+A 1,000 trade backward and forward step pair at 120 rows cost a median of 0.153 ms.
 Bars.through cost a median of about 0.16 ms for every interval at 50 percent and at the full day, because all five interval indexes are built at day load.
 An interval switch therefore only rebuilds the latest 150 bars for the new interval.
 

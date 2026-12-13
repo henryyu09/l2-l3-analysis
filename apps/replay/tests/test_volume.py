@@ -91,19 +91,88 @@ def test_volume_bars_at_every_interval_boundaries():
         assert bars.through(4, 1) == [[(START + width) / NS, 3, 4, 3, 4, 15, 2]]
 
 
+def test_profile_target_rows_group_large_and_small_spans():
+    prices, sizes = np.arange(100, 700), np.ones(600, dtype=int)
+    assert len(volume_profile(prices, sizes, target_rows=120)['rows']) == 120
+    assert len(volume_profile(prices, sizes, target_rows=10)['rows']) == 10
+    assert len(volume_profile(prices, sizes, target_rows=30)['rows']) == 30
+    assert volume_profile(prices, sizes) == volume_profile(prices, sizes, target_rows=30)
+    # A span below the target keeps one tick per row instead of padding rows.
+    small = volume_profile(np.arange(100, 107), np.ones(7, dtype=int), target_rows=120)
+    assert len(small['rows']) == 7 and [row[2] for row in small['rows']] == [1] * 7
+    for bad in (9, 121, 0, 30.0, '30', True, None):
+        with pytest.raises(ValueError):
+            volume_profile(prices, sizes, target_rows=bad)
+
+
+def test_profile_row_width_rounds_half_spans_to_even():
+    # 25 ticks at target 10 is 2.5 ticks per row and 35 ticks is 3.5. Python
+    # round sends 2.5 down to 2 and 3.5 up to 4, so row volumes show the width.
+    narrow = volume_profile(np.arange(100, 125), np.ones(25, dtype=int), target_rows=10)
+    assert [row[2] for row in narrow['rows']] == [2] * 12 + [1]
+    wide = volume_profile(np.arange(100, 135), np.ones(35, dtype=int), target_rows=10)
+    assert [row[2] for row in wide['rows']] == [4] * 8 + [3]
+
+
+def test_profile_poc_and_value_area_recompute_on_grouped_rows():
+    # Forty ticks at target 10 group by four ticks per row. Per-tick volume
+    # peaks in the second row, but grouping merges the third block, so the
+    # grouped POC is row 2 and the Value Area recomputes on grouped rows.
+    sizes = np.array([10, 10, 10, 10, 15, 15, 0, 0, 12, 12, 12, 12] + [1] * 28)
+    grouped = volume_profile(np.arange(100, 140), sizes, target_rows=10)
+    assert len(grouped['rows']) == 10
+    assert [row[2] for row in grouped['rows']][:3] == [40, 30, 48]
+    assert grouped['poc'] == 2 and grouped['total'] == 146
+    assert [row[3] for row in grouped['rows']] == [1, 1, 1] + [0] * 7
+    assert [row[4] for row in grouped['rows']] == [0, 0, 1] + [0] * 7
+    assert grouped['vaLow'] == 24.875 and grouped['vaHigh'] == 27.875
+    tied = volume_profile(np.array([100, 101, 102]), np.array([20, 20, 10]), target_rows=120)
+    assert tied['poc'] == 0
+
+
+def test_profile_causal_at_non_default_granularity():
+    # The prefix spans 150 ticks, so target 10 groups 15 ticks per row and
+    # target 120 keeps one tick per row. The two later trades dwarf it.
+    prices = np.r_[np.arange(100, 250), [900, 900]]
+    sizes = np.r_[np.ones(150, dtype=int), [999, 999]]
+    tracker = VolumeProfile(prices, sizes)
+    small = tracker.through(150, 10)
+    assert small == volume_profile(prices, sizes, 150, target_rows=10)
+    assert len(small['rows']) == 10 and small['total'] == 150
+    # Seek past the two later trades and back with a target of 120 rows.
+    forward = tracker.through(152, 120)
+    assert forward == volume_profile(prices, sizes, 152, target_rows=120)
+    assert forward['total'] == 2148 and forward['rows'][forward['poc']][2] == 1998
+    back = tracker.through(150, 120)
+    assert back == volume_profile(prices, sizes, 150, target_rows=120)
+    assert len(back['rows']) == 150 and back['total'] == 150
+    assert back['rows'][-1][1] == 62.375
+    # Return to a target of 10 rows to restore the original prefix profile.
+    assert tracker.through(150, 10) == small
+
+
 def test_display_command_toggles_profile_and_legacy_shape_defaults_off():
     replay = Replay.__new__(Replay)
-    replay.command('display', [100, 5, True, True])
-    assert replay.volume_profile is True
+    replay.command('display', [100, 5, True, True, 120])
+    assert replay.volume_profile is True and replay.profile_rows == 120
     replay.command('display', [100, 5, False])
     # Legacy-shape rule: a 3-element command has no profile field, so it defaults profile off.
-    assert replay.volume_profile is False and replay.markers is False
+    # It also carries no target row count, so the granularity falls back to 30.
+    assert replay.volume_profile is False and replay.markers is False and replay.profile_rows == 30
+    replay.command('display', [100, 5, False, True])
+    assert replay.volume_profile is True and replay.profile_rows == 30
     replay.command('display', [100, 5, False, False])
     assert replay.volume_profile is False
+    replay.command('display', [100, 5, False, True, 45])
+    assert replay.profile_rows == 45
+    for bad in (9, 121, 30.5, '120', True, None):
+        with pytest.raises(ValueError):
+            replay.command('display', [100, 5, False, True, bad])
+    assert replay.profile_rows == 45
     with pytest.raises(ValueError):
         replay.command('display', [100, 5, False, 'yes'])
     with pytest.raises(ValueError):
-        replay.command('display', [100, 5, False, True, True])
+        replay.command('display', [100, 5, False, True, True, 30])
 
 
 def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
@@ -124,8 +193,8 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     replay.ts, replay.bounds = np.array([0, 1, 2]), (0, 2)
     replay.trades = np.array([0, 1, 2])
     replay.tape = pl.DataFrame({'ts_event': [0, 1, 2], 'side': ['B', 'A', 'B'],
-                                'price_tq': [100, 101, 100], 'size': [1, 2, 1], 'acc': [1, 1, 2]})
-    replay.profile = VolumeProfile(np.array([100, 101, 100]), np.array([1, 2, 1]))
+                                'price_tq': [100, 250, 399], 'size': [1, 2, 1], 'acc': [1, 1, 2]})
+    replay.profile = VolumeProfile(np.array([100, 250, 399]), np.array([1, 2, 1]))
     replay.bars = {1000: BarsStub()}
     replay.interval, replay.depth, replay.markers, replay.volume_profile = 1000, 5, False, False
     replay.labels, replay.next_spawn = [], 0
@@ -143,9 +212,14 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     assert 'profile' not in frame
     assert replay.profile.count == 0
     replay.volume_profile = True
+    # Three trades span 300 ticks, so the two targets group them differently.
     frame = replay.frame()
     assert frame['profile']['total'] == 4
-    assert [row[2] for row in frame['profile']['rows']] == [2, 2]
-    assert frame['profile']['poc'] == 0
+    assert len(frame['profile']['rows']) == 30
+    assert frame['profile']['rows'][15][2] == 2 and frame['profile']['poc'] == 15
     assert replay.profile.count == 3
+    replay.profile_rows = 120
+    frame = replay.frame()
+    assert len(frame['profile']['rows']) == 150
+    assert frame['profile']['rows'][75][2] == 2 and frame['profile']['poc'] == 75
 

@@ -72,15 +72,25 @@ class Bars:
 
 
 PROFILE_ROWS = 30
+PROFILE_ROWS_MIN = 10
+PROFILE_ROWS_MAX = 120
 
 
 def empty_profile():
     return dict(rows=[], poc=None, vaLow=None, vaHigh=None, total=0)
 
 
-def profile_from_ticks(ticks, first_tq):
+def valid_profile_rows(target_rows):
+    return type(target_rows) is int and PROFILE_ROWS_MIN <= target_rows <= PROFILE_ROWS_MAX
+
+
+def profile_from_ticks(ticks, first_tq, target_rows=PROFILE_ROWS):
     # ticks holds traded volume per tick from first_tq. One ES tick is one
     # price_tq unit (0.25 points), so row boundaries offset by half a tick.
+    # Grouping runs at frame build time from the exact tick volumes, so the
+    # target row count changes binning only and never the stored volumes.
+    if not valid_profile_rows(target_rows):
+        raise ValueError('Invalid profile target rows')
     ticks = np.asarray(ticks, dtype=np.int64)
     active = np.flatnonzero(ticks)
     if not len(active):
@@ -88,7 +98,7 @@ def profile_from_ticks(ticks, first_tq):
     lo, hi = int(active[0]), int(active[-1])
     ticks, first_tq = ticks[lo:hi+1], int(first_tq) + lo
     total = int(ticks.sum())
-    width = max(1, round(len(ticks) / PROFILE_ROWS))
+    width = max(1, round(len(ticks) / target_rows))
     row_vol = np.add.reduceat(ticks, np.arange(0, len(ticks), width))
     rows_count = len(row_vol)
     poc = int(np.argmax(row_vol))
@@ -119,7 +129,7 @@ def profile_from_ticks(ticks, first_tq):
     return dict(rows=rows, poc=poc, vaLow=rows[va_lo][0], vaHigh=rows[va_hi][1], total=total)
 
 
-def volume_profile(prices, sizes, count=None):
+def volume_profile(prices, sizes, count=None, target_rows=PROFILE_ROWS):
     # Build the profile from the first count trades only. Callers pass the
     # trade count at the playhead, so later trades never enter the result.
     prices = np.asarray(prices)
@@ -128,12 +138,14 @@ def volume_profile(prices, sizes, count=None):
         count = len(prices)
     if not 0 <= count <= len(prices):
         raise ValueError('Profile count outside trades')
+    if not valid_profile_rows(target_rows):
+        raise ValueError('Invalid profile target rows')
     if not count:
         return empty_profile()
     px, sz = prices[:count].astype(np.int64, copy=False), sizes[:count].astype(np.int64, copy=False)
     first = int(px.min())
     ticks = np.bincount(px - first, weights=sz, minlength=int(px.max()) - first + 1)
-    return profile_from_ticks(ticks.astype(np.int64), first)
+    return profile_from_ticks(ticks.astype(np.int64), first, target_rows)
 
 
 class VolumeProfile:
@@ -152,9 +164,11 @@ class VolumeProfile:
         else:
             self.base, self.ticks = 0, np.zeros(0, dtype=np.int64)
 
-    def through(self, count):
+    def through(self, count, target_rows=PROFILE_ROWS):
         if not 0 <= count <= len(self.prices):
             raise ValueError('Profile count outside trades')
+        if not valid_profile_rows(target_rows):
+            raise ValueError('Invalid profile target rows')
         if count > self.count:
             seg = self.prices[self.count:count] - self.base
             self.ticks += np.bincount(seg, weights=self.sizes[self.count:count],
@@ -164,7 +178,7 @@ class VolumeProfile:
             self.ticks -= np.bincount(seg, weights=self.sizes[count:self.count],
                                        minlength=len(self.ticks)).astype(np.int64)
         self.count = count
-        return profile_from_ticks(self.ticks, self.base)
+        return profile_from_ticks(self.ticks, self.base, target_rows)
 
 
 def outcome(label, filled, toxic, now, last_event, reveal):
@@ -251,6 +265,7 @@ class Replay:
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
         self.interval, self.depth, self.markers = 1000, 10, False
         self.volume_profile = False
+        self.profile_rows = PROFILE_ROWS
         timestamps = self.tape['ts_event'].to_numpy()
         prices = self.tape['price_tq'].to_numpy() / 4
         trade_sizes = self.tape['size'].cast(pl.Int64).to_numpy()
@@ -381,17 +396,20 @@ class Replay:
             if self.pinned:
                 self.source = 'event' if value.get('source') == 'event' else 'spawn'
         elif action == 'display':
-            if not isinstance(value, (list, tuple)) or len(value) not in (3, 4):
+            if not isinstance(value, (list, tuple)) or len(value) not in (3, 4, 5):
                 raise ValueError('Invalid display settings')
             interval, depth, markers = value[:3]
-            # Legacy-shape rule: a 3-element command has no profile field, so it defaults profile off.
-            profile = value[3] if len(value) == 4 else False
+            # Legacy-shape rules: a 3-element command has no profile field, so it defaults profile
+            # off. Commands shorter than five elements carry no target row count, so they use 30.
+            profile = value[3] if len(value) >= 4 else False
+            profile_rows = value[4] if len(value) == 5 else PROFILE_ROWS
             if (type(interval) is not int or interval not in INTERVALS or type(depth) is not int
                     or depth not in (5, 10, 25, 0) or type(markers) is not bool
-                    or type(profile) is not bool):
+                    or type(profile) is not bool or not valid_profile_rows(profile_rows)):
                 raise ValueError('Invalid display settings')
             self.interval, self.depth, self.markers = interval, depth, markers
             self.volume_profile = profile
+            self.profile_rows = profile_rows
         elif action == 'play':
             self.playing = bool(value) and self.index < self.limit
         elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
@@ -483,7 +501,8 @@ class Replay:
                 for i, (ts, side, px, size, acc) in enumerate(self.tape.slice(max(0, n-48), min(n, 48)).iter_rows(), max(0, n-48))]
         index = self.bars[self.interval]
         bars = index.through(n)
-        profile = self.profile.through(n) if getattr(self, 'volume_profile', False) else None
+        profile = (self.profile.through(n, getattr(self, 'profile_rows', PROFILE_ROWS))
+                   if getattr(self, 'volume_profile', False) else None)
         queue = []
         for k, item in enumerate(reversed(self.labels)):
             side, label, _, _, trace = item

@@ -7,7 +7,7 @@ import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
 import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Library, type View } from './workspace'
 import { frameBuffer } from './frameBuffer'
-import { depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
+import { PROFILE_ROWS_MAX, PROFILE_ROWS_MIN, PROFILE_WIDTH_MAX, PROFILE_WIDTH_MIN, clampProfileRows, clampProfileWidth, depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
 import './style.css'
 
 type Day = {
@@ -25,7 +25,7 @@ declare global {
       inventory(): Promise<{ model: string | null; days: Day[] }>
       load(request: { day: string; cursor?: ReturnType<typeof cursor> }): Promise<void>
       cancel(): Promise<void>
-      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean]): Promise<number>
+      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean, boolean, number]): Promise<number>
       subscribe(listener: (json: string) => void): () => void
     }
   }
@@ -87,8 +87,8 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
     </select>
   }
   useEffect(() => {
-    control('display', [intervals[display.interval], depths[display.depth], display.markers, display.volumeProfile])
-  }, [display.interval, display.depth, display.markers, display.volumeProfile])
+    control('display', [intervals[display.interval], depths[display.depth], display.markers, display.volumeProfile, display.profileRows])
+  }, [display.interval, display.depth, display.markers, display.volumeProfile, display.profileRows])
   const link = (panel: keyof Links) => <button className="link" aria-label={`Link ${panel}`} aria-pressed={links[panel]}
     onClick={() => usePlayback.setState({ links: { ...links, [panel]: !links[panel] } })}>Link</button>
   function click(e: React.MouseEvent<HTMLCanvasElement>) {
@@ -150,6 +150,8 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       <label><input type="checkbox" aria-label="Volume bars" checked={display.volumeBars} onChange={() => update({ volumeBars: !display.volumeBars })}/> Volume bars</label>
       <label><input type="checkbox" aria-label="Volume profile" checked={display.volumeProfile} onChange={() => update({ volumeProfile: !display.volumeProfile })}/> Volume profile</label>
       <label><input type="checkbox" aria-label="Value area" disabled={!display.volumeProfile} checked={display.valueArea} onChange={() => update({ valueArea: !display.valueArea })}/> Value area</label>
+      <label className={display.volumeProfile ? '' : 'opacity-50'}>Profile rows <input type="range" className="w-20" aria-label="Profile rows" min={PROFILE_ROWS_MIN} max={PROFILE_ROWS_MAX} step={1} disabled={!display.volumeProfile} value={display.profileRows} onChange={e => update({ profileRows: clampProfileRows(Number(e.target.value)) })}/> <span>{display.profileRows} rows</span></label>
+      <label className={display.volumeProfile ? '' : 'opacity-50'}>Profile width <input type="range" className="w-20" aria-label="Profile width" min={PROFILE_WIDTH_MIN} max={PROFILE_WIDTH_MAX} step={1} disabled={!display.volumeProfile} value={display.profileWidth} onChange={e => update({ profileWidth: clampProfileWidth(Number(e.target.value)) })}/> <span>{display.profileWidth}%</span></label>
       {link('wick')}</h2><canvas id="markers" hidden={!display.markers}/>
       <div className="wick-wrap"><div id="candles"/><canvas id="volumeBars" className="wick-overlay"/><canvas id="volumeProfile" className="wick-overlay"/></div></section>
     <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>

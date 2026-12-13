@@ -1,4 +1,4 @@
-import type { Display } from './display'
+import { clampProfileWidth, type Display } from './display.ts'
 import { CandlestickSeries, ColorType, createChart, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
@@ -60,6 +60,12 @@ export function profileWidths(rows: Profile['rows'], maxWidth: number) {
 }
 export function profileShade(row: Profile['rows'][number], showValueArea: boolean) {
   return row[4] ? 'poc' : showValueArea && row[3] ? 'va' : 'outside'
+}
+export function profileMaxWidth(chartWidth: number, percent: number) {
+  return clampProfileWidth(percent) / 100 * chartWidth
+}
+export function profileLegendX(right: number, maxWidth: number, textWidth: number) {
+  return Math.max(8, Math.min(right - maxWidth, right - textWidth))
 }
 
 function surface(id: string) {
@@ -330,7 +336,7 @@ export function plots(select: (second: number) => void) {
     const bottom = paneHeight(h)
     const axis = chart.priceScale('right').width() || 56
     const right = w - axis - 6
-    const maxWidth = Math.min(190, Math.max(60, w * .22))
+    const maxWidth = profileMaxWidth(w, display.profileWidth)
     const widths = profileWidths(profile.rows, maxWidth)
     profile.rows.forEach((row, i) => {
       const yTop = candles.priceToCoordinate(row[1])
@@ -351,7 +357,7 @@ export function plots(select: (second: number) => void) {
     if (!lines.length) lines.push(['Profile', muted])
     c.font = '10px system-ui'
     const textWidth = Math.max(...lines.map(([value]) => c.measureText(value).width))
-    const x = Math.max(8, Math.min(right - maxWidth, right - textWidth))
+    const x = profileLegendX(right, maxWidth, textWidth)
     c.fillStyle = '#101722d9'
     c.fillRect(x - 4, 4, textWidth + 8, lines.length * 13 + 5)
     lines.forEach(([value, color], i) => text(x, 11 + i * 13, value, color, 'left'))
@@ -382,8 +388,11 @@ export function plots(select: (second: number) => void) {
         chart.timeScale().fitContent()
         // fitContent applies on the next chart render. Redraw the overlays
         // once that render settles, unless a newer frame has taken over.
+        // Read the settings from lastDisplay, because a settings-only redraw
+        // keeps the same frame and the display captured here would be stale.
+        // This deferred path needs a live chart, so the tests cannot cover it.
         requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (previous === f) { drawVolume(f, display); drawProfile(f, display) }
+          if (previous === f && lastDisplay) { drawVolume(f, lastDisplay); drawProfile(f, lastDisplay) }
         }))
       }
       if (display.markers) drawMarkers(f)
@@ -395,6 +404,10 @@ export function plots(select: (second: number) => void) {
       previous = f
       lastDisplay = display
     },
-    remove: () => chart.remove(),
+    remove() {
+      previous = undefined
+      lastDisplay = undefined
+      chart.remove()
+    },
   }
 }
