@@ -73,6 +73,23 @@ def outcome(label, filled, toxic, now, last_event, reveal):
     return 'Unknown' if toxic is None else ('Toxic' if toxic else 'Benign')
 
 
+def cumulative(sides):
+    # Paired spawns are at least 100 ms apart. Everything outside the FIFO
+    # window has passed both one-second horizons at the last observed event.
+    totals = []
+    for rows in sides.values():
+        fill = (rows['filled_1000000000ns'] == 1).fill_null(False)
+        toxic = (rows['toxic_1000000000ns'] == 1).fill_null(False)
+        totals.append(np.cumsum([fill.to_numpy(), (fill & toxic).to_numpy()], axis=1))
+    return np.pad(sum(totals), ((0, 0), (1, 0)))
+
+
+def counts(prefix, past, recent):
+    fills, toxic = prefix[:, past - len(recent)//2]
+    return dict(spawns=2*past, fills=int(fills) + sum(f for f, _ in recent),
+                toxic=int(toxic) + sum(t for _, t in recent))
+
+
 class Replay:
     def __init__(self, session, progress):
         self.start, self.end = session.start, session.end
@@ -83,14 +100,19 @@ class Replay:
         manifest = load_manifest(FROZEN / 'manifest.json')
         probs = predictions(manifest, session.days, progress)
         progress('Matching outcomes')
-        self.regime = probs['regime'][0]
+        self.identity = session.describe()
+        self.pinned = None
         labels = pl.read_parquet(session.days[-1], columns=[
-            'timestamp_ns', 'side', 'filled_1000000000ns', 'toxic_1000000000ns'])
+            'timestamp_ns', 'side', 'filled_1000000000ns', 'toxic_1000000000ns',
+            'spread_tq', 'bid_sz_00', 'ask_sz_00', 'bid_px_00', 'ask_px_00'])
         joined = labels.join(probs, on=['timestamp_ns', 'side'], how='left').sort('timestamp_ns')
         self.sides = {s: joined.filter(pl.col('side') == s) for s in ('BID', 'ASK')}
         self.spawns = self.sides['BID']['timestamp_ns'].to_numpy()
         if not np.array_equal(self.spawns, self.sides['ASK']['timestamp_ns'].to_numpy()):
             raise ValueError('Expected paired spawns')
+        if np.any(self.spawns[HISTORY:] - self.spawns[:-HISTORY] < 2*NS):
+            raise ValueError('Spawn cadence exceeds outcome window')
+        self.prefix = cumulative(self.sides)
         progress('Reading tick data')
         self.data = events(session)
         progress('Loading order book')
@@ -104,6 +126,9 @@ class Replay:
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
         self.bars = Bars(self.tape)
+        self.volume = np.r_[0, self.tape['size'].cast(pl.Int64).to_numpy().cumsum()]
+        self.tape = self.tape.with_columns(acc=pl.col('size').cast(pl.Int64).cum_sum().over(
+            pl.col('ts_event') // NS, 'price_tq'))
         progress('Indexing navigation')
         then = monotonic()
         self.navigation = navigation(labels, self.tape, probs)
@@ -120,6 +145,7 @@ class Replay:
         print(f'Day loaded: {monotonic()-start:.3f}s, {len(self.ts)} events')
 
     def seek(self, now, stop=None):
+        source = 'time' if stop is None else 'event'
         if stop is None:
             stop = int(self.ts.searchsorted(now, side='right'))
         past = int(self.boundaries.searchsorted(stop))
@@ -144,16 +170,20 @@ class Replay:
                         break
                     label.on_event(e, self.book)
                     if e.action in ('CANCEL', 'MODIFY', 'FILL') and trace[-1][1] != label.remaining_ahead:
-                        trace.append([(e.timestamp_ns - label.timestamp_ns) // 1000000, label.remaining_ahead])
+                        trace.append([(e.timestamp_ns - label.timestamp_ns) / 1000000, label.remaining_ahead, i])
             self.book.apply(e)
             if self.next_spawn < past and i == self.boundaries[self.next_spawn]:
                 for side, rows in self.sides.items():
                     label = spawn_label(self.book, e.timestamp_ns, side)
                     self.labels.append((side, label, rows['filled_1000000000ns'][self.next_spawn],
                                         rows['toxic_1000000000ns'][self.next_spawn],
-                                        [[0, label.total_queue_depth_ahead]]))
+                                        [[0, label.total_queue_depth_ahead, i]]))
                 self.next_spawn += 1
         self.index, self.now = stop, now
+        if self.pinned and not past - HISTORY <= self.pinned[0] < past:
+            self.pinned = None
+        if not self.pinned:
+            self.source = source
         if now >= self.bounds[1] and stop >= self.limit:
             self.playing = False
 
@@ -169,7 +199,22 @@ class Replay:
                 break
 
     def command(self, action, value=None):
-        if action == 'play':
+        if action == 'select':
+            if not isinstance(value, dict):
+                raise ValueError('Invalid selection')
+            i, j, side = value.get('event'), value.get('spawn'), value.get('side')
+            if type(i) is not int or not 0 <= i < self.limit or self.ts[i] < self.bounds[0]:
+                raise ValueError('Event outside range')
+            if j is not None and (type(j) is not int or not 0 <= j < len(self.spawns)
+                                  or side not in self.sides or self.boundaries[j] > i
+                                  or self.ts[i] > self.spawns[j] + NS):
+                raise ValueError('Invalid spawn')
+            self.pinned = None if j is None else (j, side)
+            self.seek(int(self.ts[i]), i+1)
+            # A queue trace selects a tick but keeps its parent spawn in the Inspector.
+            if self.pinned:
+                self.source = 'event' if value.get('source') == 'event' else 'spawn'
+        elif action == 'play':
             self.playing = bool(value) and self.index < self.limit
         elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
             self.speed = value
@@ -183,8 +228,11 @@ class Replay:
             if target != self.now or self.index >= self.limit:
                 self.seek(target)
         elif action == 'seek' and 0 <= value <= 86400:
+            self.pinned = None
             self.seek(self.clamp(self.start + round(value * NS)))
         elif action in ('event', 'spawn'):
+            self.pinned = None
+            self.source = 'event'
             self.playing = False
             back = value == -1
             i = self.index
@@ -206,31 +254,76 @@ class Replay:
         else:
             raise ValueError('Invalid command')
 
+    def event_detail(self):
+        if not self.index or self.ts[self.index-1] != self.now:
+            return None
+        ts, action, side, px, size, oid, flags = self.data.row(self.index-1)
+        return dict(index=self.index-1, ns=str(ts), action=action, side=side, price=px,
+                    size=size, order=None if oid is None else str(oid), flags=flags)
+
+    def status(self, item):
+        _, label, fill, toxic, _ = item
+        return outcome(label, fill, toxic, self.now, int(self.ts[self.index-1]), self.reveal)
+
+    def spawn_detail(self):
+        if not self.next_spawn:
+            return None
+        j, side = self.pinned or (self.next_spawn-1, 'BID')
+        row = self.sides[side].row(j, named=True)
+        item = self.labels[2*(j-self.next_spawn) + int(side == 'ASK')]
+        classes = ('p_no_fill', 'p_benign', 'p_toxic')
+        return dict(index=j, ns=str(row['timestamp_ns']), side=side, status=self.status(item),
+                    price=row[side.lower()+'_px_00'], ahead=item[1].total_queue_depth_ahead,
+                    spread=row['spread_tq'], bid=row['bid_sz_00'], ask=row['ask_sz_00'], regime=row['regime'],
+                    raw=[row['raw_'+k] for k in classes], calibrated=[row[k] for k in classes])
+
+    def day_detail(self):
+        recent = []
+        # Reveal applies to individual orders, not the observed Day totals.
+        for _, label, fill, toxic, _ in self.labels:
+            filled = fill == 1 and label.fill_time_ns >= 0
+            observed = outcome(label, fill, toxic, self.now, int(self.ts[self.index-1]), False)
+            recent.append((filled, filled and observed == 'Toxic'))
+        regime = self.sides['BID']['regime'][self.next_spawn-1] if self.next_spawn else None
+        return dict(**self.identity, regime=regime, **counts(self.prefix, self.next_spawn, recent))
+
     def frame(self):
         snap = self.book.snapshot()
         depth = {s: [[snap[f'{s}_px_{i:02}'], snap[f'{s}_sz_{i:02}'], snap[f'{s}_ct_{i:02}']]
                      for i in range(10)] for s in ('bid', 'ask')}
         n = int(self.trades.searchsorted(self.index))
-        tape = [[ts // 1000000, side, px, size] for ts, side, px, size in
-                self.tape.slice(max(0, n-24), min(n, 24)).iter_rows()]
-        last_event = int(self.ts[self.index-1]) if self.index else self.start
-        queue = [[side, label.timestamp_ns // 1000000, label.price_tq, label.total_queue_depth_ahead,
-                  label.remaining_ahead, outcome(label, fill, toxic, self.now, last_event, self.reveal),
-                  trace, min(1000, (self.now-label.timestamp_ns)//1000000)]
-                 for side, label, fill, toxic, trace in reversed(self.labels)]
+        tape = [[ts // 1000000, side, px, size, acc, int(self.trades[i])]
+                for i, (ts, side, px, size, acc) in enumerate(self.tape.slice(max(0, n-48), min(n, 48)).iter_rows(), max(0, n-48))]
+        bars = self.bars.through(n)
+        stop = n
+        for bar, start in zip(reversed(bars), reversed(self.bars.first[:self.bars.first.searchsorted(n)])):
+            bar.extend([int(self.volume[stop]-self.volume[start]), int(stop-start)])
+            stop = start
+        queue = []
+        for k, item in enumerate(reversed(self.labels)):
+            side, label, _, _, trace = item
+            j = self.next_spawn-1-k//2
+            row = self.sides[side]
+            queue.append([side, label.timestamp_ns // 1000000, label.price_tq, label.total_queue_depth_ahead,
+                          label.remaining_ahead, self.status(item), trace, min(1000, (self.now-label.timestamp_ns)/1000000),
+                          j, row['p_no_fill'][j], row['p_toxic'][j]])
+        day = self.day_detail()
         first = int(self.spawns.searchsorted(self.now - 30 * NS))
         curves = {}
         for side, rows in self.sides.items():
-            curves[side] = [[(ts-self.now)/NS, round(1-p, 5), round(t, 5)] for ts, p, t in
+            curves[side] = [[(ts-self.now)/NS, round(1-p, 5), round(t, 5), int(self.boundaries[first+j]), first+j]
+                            for j, (ts, p, t) in enumerate(
                             rows.slice(first, self.next_spawn-first).select('timestamp_ns', 'p_no_fill',
-                                                                          'p_toxic').iter_rows() if p is not None]
+                                                                          'p_toxic').iter_rows()) if p is not None]
         return dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
-                    playing=self.playing, reveal=self.reveal, speed=self.speed, regime=self.regime,
-                    sessionOnly=self.session_only, largeTrade=LARGE_TRADE,
+                    playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
+                    selection=dict(ns=str(self.now), source=self.source, spawn=self.spawn_detail(),
+                                   event=self.event_detail()), day=day,
+                    sessionOnly=self.session_only, largeTrade=LARGE_TRADE, firstEvent=int(self.ts.searchsorted(self.bounds[0])),
                     coverage=[(t-self.start)/NS for t in self.coverage],
                     stream=[(t-self.start)/NS for t in self.stream],
                     jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},
-                    bars=self.bars.through(n), tape=tape, queue=queue, curves=curves, **depth)
+                    bars=bars, tape=tape, queue=queue, curves=curves, **depth)
 
 
 class Clock:
@@ -343,6 +436,12 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(self.server.loader.status())
         elif self.path == '/inventory':
             self.respond(inventory())
+        elif self.path in ('/spawn', '/event', '/day') and self.server.loader.clock:
+            clock = self.server.loader.clock
+            with clock.changed:
+                day = clock.day
+                detail = {'/spawn': day.spawn_detail, '/event': day.event_detail, '/day': day.day_detail}[self.path]()
+            self.respond(detail)
         elif self.path == '/frames' and self.server.loader.clock:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')

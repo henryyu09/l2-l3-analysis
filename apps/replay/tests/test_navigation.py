@@ -35,7 +35,7 @@ def test_session_clamp_max_and_backward_seek_restore_gates():
     replay.sides = {'BID': pl.DataFrame({'filled_1000000000ns': [1, 0], 'toxic_1000000000ns': [1, None]})}
     replay.data = pl.DataFrame({'ts': replay.ts, 'action': list('NNFNNN'), 'side': 'B', 'px': 100,
                                 'size': 2, 'oid': 1, 'flags': 128})
-    replay.index, replay.now = -1, 0
+    replay.index, replay.now, replay.pinned = -1, 0, None
     replay.command('session', True)
     assert replay.now == 3
     replay.command('play', True)

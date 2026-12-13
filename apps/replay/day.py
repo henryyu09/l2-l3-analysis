@@ -25,14 +25,14 @@ def key(paths):
 
 def predictions(manifest, days, progress):
     stamp = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:16]
-    cache = CACHE / f'prob-{stamp}-{key(days)}.parquet'
+    cache = CACHE / f'prob-classes-{stamp}-{key(days)}.parquet'
     if cache.exists():
         return pl.read_parquet(cache)
     start = monotonic()
     import torch
     from qsim.esu24_eval import daily_realized_vol
     from qsim.ticket10_seq import load_checkpoint, tcn_classifier
-    from scripts.ticket12_predict import feature_block, predict_block, regimes
+    from scripts.ticket12_predict import PROBS, RAW, feature_block, predict_block, regimes
 
     torch.set_num_threads(3)
     rv = []
@@ -52,7 +52,7 @@ def predictions(manifest, days, progress):
         progress(f'Predicting {side.lower()} probabilities')
         keys, x = feature_block(days[-1], side, manifest['features'])
         block = predict_block(keys, x, model, state, regime, maps)
-        blocks.append(block.select('timestamp_ns', 'side', 'regime', 'p_no_fill', 'p_toxic'))
+        blocks.append(block.select('timestamp_ns', 'side', 'regime', *PROBS, *RAW))
         del x
     result = pl.concat(blocks)
     result.write_parquet(cache.with_suffix('.tmp'))

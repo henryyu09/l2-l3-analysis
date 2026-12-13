@@ -94,12 +94,58 @@ The sidecar indexes these targets once per day load and uses binary search for a
 - **Regime Change** uses transitions between time-ordered prediction regimes.
   Current exports use one regime per session, so both arrows stay disabled.
 
+## Selection and Inspector
+
+The transport owns one clock.
+Each **Link** button connects one panel to the shared selection.
+A linked panel highlights the selection where it has matching data.
+An unlinked panel still displays the current clock window, but does not highlight the selection or send clicks to the clock.
+The depth ladder highlights the selected spawn price on its side, or the event price for a tick selection.
+If the spawn price is outside the visible levels, a separate row shows it without live size or order counts.
+The ladder does not initiate seeks.
+Relink to show the current selection again.
+
+Click a trade to select its exact event, even when several events share a timestamp.
+Click a probability curve to select the closest decision by time on that side.
+Click a queue trace to select the nearest recorded queue change, or click the row outside the trace to select its spawn.
+Charts and tables display rounded times, but these clicks use source row indices.
+A candle or bar selects its UTC second as described above.
+
+Use **Inspector** to hide or show the right panel.
+
+- **Spawn** shows the chosen side and decision while it remains in the queue window.
+  Other seeks and steps default to the latest bid decision at or before the playhead.
+  The tab shows initial queue depth, touch sizes, raw and calibrated class probabilities, and the same gated status as the queue.
+  With Reveal off, a backward seek hides later outcomes again.
+- **Event** shows the selected MBO row, including its exact UTC timestamp and order ID.
+  Between events it reports no tick rather than substituting the last row.
+- **Day** shows the stored decision coverage, current regime and counts **up to the playhead**.
+  Spawns count both sides.
+  A fill counts after replay observes it, and toxicity counts only after the adverse observation.
+  Reveal does not advance these counts.
+  Older decisions use cumulative export flags only once both horizons have passed.
+
+Days without tick coverage cannot open the replay or Inspector.
+Missing decisions, predictions and regime assignments appear as unavailable, not as zeros.
+
+## Tape views
+
+Each view ends at the playhead and uses a bounded window.
+
+- **Tape** shows the latest 48 trade prints in reverse execution order, not passive fill messages.
+  Filter these 48 prints by minimum quantity and aggressor (Buy or Sell), or sort by descending price, size or accumulated quantity.
+  Filters do not fetch older prints.
+  **Time** restores execution order, including ties.
+  Toggle **Aggressor** for the trade side and **Accumulated** for running quantity at that price within the UTC second.
+  The running quantity includes earlier prints outside the filter and window.
+- **Bar** shows OHLC, volume and trade count for the latest 48 traded seconds, including the partial current bar.
+- **Spawn** shows the latest 24 decisions on each side with calibrated fill and joint toxic-fill probabilities and gated status.
+
 ## Read the replay
 
 - Prices are ES points.
   Candles show the latest 150 traded seconds and exclude future trades from the current second.
   Empty seconds have no candle.
-  The tape shows the latest 24 trade prints, not passive fill messages.
 - Scroll the paired queue tables to inspect the latest 24 spawns per side.
   Ahead shows the initial and remaining quantities for a one-lot order at the touch.
   The line traces changes over the first second, with millisecond display resolution.
@@ -116,7 +162,7 @@ The sidecar indexes these targets once per day load and uses binary search for a
 
 Electron starts a Python HTTP server on an OS-assigned loopback port.
 The main process owns the per-launch header secret and forwards commands and SSE frames through a sandboxed preload bridge.
-One clock drives all four panels in a fixed CSS grid.
+One clock drives the panels in a CSS grid.
 The stream targets 30 frames per second and sends bounded snapshots rather than an unbounded tape.
 The renderer keeps one frame ahead during play and coalesces draws on animation frames.
 At high speeds, intermediate events may pass between draws, but the book still processes every intervening event.
@@ -132,6 +178,16 @@ It reads the original session features instead.
 Local inventory took 159 ms for 90 sessions.
 Cold loads took 23.134 s for ESH5 on March 10, 2025 (22,454,144 events) and 13.236 s for ESU4 on June 18, 2024 (8,293,902 events).
 These times exclude Python startup, inventory and UI rendering.
+
+March 11 selection measurements on the warm prototype day:
+
+- The sidecar loaded 24,810,864 events in 2.877 s.
+  `/spawn`, `/event` and `/day` read the current selection under the clock lock.
+  The renderer receives the same details in each frame, without another request or day load.
+- Median / p95 loopback HTTP times over 100 requests per endpoint were 0.35 / 0.49 ms for `/spawn`, 0.29 / 0.47 ms for `/event` and 0.32 / 0.39 ms for `/day`.
+- Seeks at 1,800 / 53,900 / 64,800 session seconds took 55 / 230 / 120 ms.
+- At 1×, 10× and Max, decoded throughput was 29.98, 29.97 and 29.91 fps.
+  The corresponding p95 frame intervals were 37.07, 39.62 and 45.41 ms.
 
 March 11 navigation measurements on the warm prototype day:
 

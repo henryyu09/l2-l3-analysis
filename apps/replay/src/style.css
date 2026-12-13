@@ -6,7 +6,40 @@
 }
 :root { color-scheme: dark; font: 13px -apple-system, system-ui, sans-serif; background: #0a0e14; color: #dae5f5; font-variant-numeric: tabular-nums; }
 body { margin: 0; user-select: none; overflow: hidden; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 20%) minmax(225px, 19%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 86px; height: 100vh; padding: 6px 10px; gap: 7px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(205px, 18%) minmax(285px, 22%); grid-template-rows: 36px minmax(0, 1.12fr) minmax(0, 1fr) minmax(0, .83fr) 86px; height: 100vh; padding: 6px 10px; gap: 7px; }
+main.expanded { grid-template-columns: minmax(0,1fr) max(190px,15%) max(280px,21%) max(252px,18%); }
+.inspector { grid-area: 2 / 4 / 5 / 5; overflow-y: auto; }
+.inspector .tabs, .filters { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 9px; }
+.inspector button { flex: 1; padding: 0 6px; }
+.inspector dl { padding: 0 12px 12px; }
+.inspector dl div { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #253041; }
+.inspector dt, th { color: #95a5bd; font-weight: 400; }
+.inspector dd { user-select: text; font-family: ui-monospace, monospace; font-size: 12px; }
+.inspector p, .prints p { padding: 12px; color: #95a5bd; }
+.prints { grid-row: span 2; }
+main h2:not(.queue-head) { gap: 8px; padding: 0 10px; white-space: nowrap; }
+main h2 button, .filters select { height: 24px; padding: 0 7px; font-size: 12px; }
+main .link { font-size: 11px; font-weight: 500; margin-left: auto; padding: 0 6px; color: #95a5bd; }
+main .link[aria-pressed=true] { color: #76dfcf; border-color: #28625e; }
+.filters { flex-wrap: wrap; justify-content: flex-start; font-size: 12px; gap: 6px 8px; }
+.filters input[type=number] { width: 48px; background: #192331; border-radius: 4px; padding: 2px 5px; cursor: text; }
+main table { width: 100%; text-align: right; font-size: 12px; white-space: nowrap; }
+main td, main th { padding: 5px 3px; }
+.prints .overflow-auto { scrollbar-width: thin; }
+main th { background: #192331; position: sticky; top: 0; }
+main tr :first-child { text-align: left; }
+main tbody tr:nth-child(odd) { background: #151e2b; }
+.prints tbody tr:hover { background: #253041; cursor: pointer; }
+.prints tbody tr[aria-selected=true] { background: #303f5c; }
+@media (max-width: 1290px) {
+  main.expanded { grid-template-columns: minmax(0,1fr) 174px 275px 242px; }
+  main.expanded .legend .tag, main.expanded .row-span-2 small { display: none; }
+  main.expanded .legend, main.expanded .queue-head { font-size: 11px; }
+  main.expanded .queue-head > :first-child { padding-left: 4px; }
+  main.expanded .queue-title { display: none; }
+  main.expanded .prints table { font-size: 11px; }
+  main.expanded .prints :is(td, th) { padding-inline: 2px; }
+}
 header, footer { grid-column: 1 / -1; padding: 0 6px; }
 h1 { font-size: 19px; font-weight: 700; letter-spacing: .04em; }
 section { @apply bg-panel border border-line rounded-md flex flex-col min-w-0 min-h-0 overflow-hidden; }
@@ -18,9 +51,10 @@ canvas { display: block; width: 100%; flex: 1; min-height: 0; min-width: 0; }
 .orders canvas { height: 552px; }
 .orders canvas + canvas { border-left: 1px solid #344057; }
 .queue-head { display: grid; grid-template-columns: 23% 14% 14% 29% 20%; gap: 0; text-align: right; padding: 0; }
-.queue-head :first-child { padding-left: 14px; text-align: left; }
+.queue-head > :first-child { padding-left: 10px; text-align: left; white-space: nowrap; }
+.queue-head .link { margin-left: 3px; padding: 0 4px; }
 .queue-head :nth-child(4) { text-align: center; }
-.queue-head :last-child { padding-right: 14px; }
+.queue-head > :last-child { padding-right: 14px; }
 .ask { color: #ff807e; } .bid { color: #41dac1; } .gold { color: #eab866; }
 button, select { border-radius: 5px; border: 1px solid #37475d; background: #192331; height: 32px; padding: 0 13px; font-weight: 550; cursor: pointer; }
 button:hover, select:hover { background: #293951; }
