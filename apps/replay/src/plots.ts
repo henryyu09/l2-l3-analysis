@@ -12,6 +12,12 @@ export type Frame = {
   curves: Record<Side, [number, number, number][]>
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
+export function scrubPreviewMs(ms: number, time: number, scrub: number) {
+  // Globex sessions start on a whole second. Match the frame's millisecond truncation.
+  const elapsedNs = Math.round(time * 1e9)
+  const startMs = ms - Math.floor(elapsedNs / 1e6)
+  return startMs + Math.round(scrub * 1000)
+}
 const price = (px: number) => (px / 4).toFixed(2)
 
 function surface(id: string) {

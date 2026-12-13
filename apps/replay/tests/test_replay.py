@@ -1,9 +1,12 @@
 import numpy as np
 import polars as pl
 
-from apps.replay.day import NS, START, STRIDE, checkpoint_rows, event, restore
+from apps.replay.day import STRIDE, checkpoint_rows, event, restore
+from apps.replay.inventory import NS
 from apps.replay.sidecar import Bars, outcome
 from qsim.l3_recon import ActiveLabel, Book
+
+START = 1741644000 * NS
 
 
 def test_bars_exclude_later_prints_in_same_second():
@@ -32,11 +35,11 @@ def test_checkpoint_seek_matches_linear_book_including_priority():
     orders = {}
     checkpoint_rows(orders, rows[:4])
     states = {str(STRIDE): np.array([(k, *v) for k, v in orders.items()])}
-    offset, resumed = restore(states, STRIDE+2)
+    offset, resumed = restore(states, STRIDE+2, START, 'ESH5', 5002)
     assert offset == STRIDE
     linear = Book()
     for i, row in enumerate(rows):
-        message = event((START+i, *row, 128))
+        message = event((START+i, *row, 128), 'ESH5', 5002)
         linear.apply(message)
         if i >= 4:
             resumed.apply(message)

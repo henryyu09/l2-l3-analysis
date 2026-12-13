@@ -40,17 +40,26 @@ async function start() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
   win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  ipcMain.handle('ready', async () => {
-    for (let i = 0; i < 1200 && !stopping; i++) {
-      if (base && (await request('/health', { signal: AbortSignal.timeout(2000) })).ok) return true
-      await sleep(250)
-    }
-    throw new Error('Day load timed out')
+  ipcMain.handle('status', async () => {
+    for (let i = 0; !base && i < 120 && !stopping; i++) await sleep(250)
+    if (!base) throw new Error('Sidecar startup timed out')
+    const response = await request('/health', { signal: AbortSignal.timeout(5000) })
+    return { ...await response.json(), version: app.getVersion() }
+  })
+  ipcMain.handle('inventory', async () => (await request('/inventory')).json())
+  ipcMain.handle('load', async (_, day) => {
+    const response = await request('/load', { method: 'POST', body: JSON.stringify(day) })
+    if (!response.ok) throw new Error('Cannot start replay load')
+  })
+  ipcMain.handle('cancel', async () => {
+    const response = await request('/cancel', { method: 'POST' })
+    if (!response.ok) throw new Error('Cannot cancel replay load')
   })
   ipcMain.handle('control', async (_, action, value) => {
     const result = await request('/control', { method: 'POST', body: JSON.stringify({ action, value }) })
     if (!result.ok) throw new Error(`Command failed: ${result.status}`)
   })
+  ipcMain.on('unsubscribe', () => stream?.abort())
   ipcMain.on('subscribe', () => {
     stream?.abort()
     stream = new AbortController()

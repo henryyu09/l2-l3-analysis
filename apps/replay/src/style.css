@@ -28,3 +28,20 @@ button:hover, select:hover { background: #293951; }
 .primary:hover { background: #8bf3df; }
 input { accent-color: #56d9c2; cursor: pointer; }
 input[type=range] { margin: 0 12px; }
+
+.home, dialog[open] { display: flex; flex-direction: column; gap: 18px; height: 100vh; padding: 24px; }
+.home { max-width: 1320px; margin: auto; }
+.home header { border-bottom: 1px solid #253041; padding: 0 0 18px; }
+dialog { background: #0a0e14; color: inherit; margin: 0; width: 1030px; max-height: 100vh; }
+dialog::backdrop { background: #03060a99; }
+.datasets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.datasets button { text-align: left; height: 78px; font-weight: 400; }
+.datasets strong { display: block; font-size: 16px; margin-bottom: 5px; }
+button[aria-pressed=true] { border-color: #41dac1; background: #11302f; }
+button:disabled { opacity: .6; cursor: default; }
+.browser { flex: 1; }
+.browser input { cursor: text; width: 210px; border-radius: 4px; padding: 6px 10px; background: #080e17; border: 1px solid #37475d; }
+.day { display: grid; grid-template-columns: 13% 39% 11% 15% 13% 9%; align-items: center; text-align: left; width: 100%; min-height: 40px; height: auto; padding: 8px 16px; border: 0; border-top: 1px solid #253041; border-radius: 0; background: transparent; font-weight: 400; }
+.day.columns { position: sticky; top: 0; background: #192331; }
+.day span:last-child:not(:nth-child(5)) { justify-self: end; }
+.day:focus-visible { outline-offset: -2px; }
