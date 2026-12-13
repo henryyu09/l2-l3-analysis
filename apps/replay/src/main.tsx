@@ -7,6 +7,7 @@ import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
 import type { Bookmark } from './navigation'
 import { frameBuffer } from './frameBuffer'
+import { depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
 import './style.css'
 
 type Day = {
@@ -24,7 +25,7 @@ declare global {
       inventory(): Promise<{ model: string | null; days: Day[] }>
       load(day: string): Promise<void>
       cancel(): Promise<void>
-      control(action: Action | 'select', value?: number | boolean | 'max' | Target): Promise<void>
+      control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]): Promise<void>
       subscribe(listener: (json: string) => void): () => void
     }
   }
@@ -40,7 +41,7 @@ function Controls() {
     save={bookmarks => usePlayback.setState({ bookmarks })} />
 }
 let pending = Promise.resolve()
-function control(action: Action | 'select', value?: number | boolean | 'max' | Target) {
+function control(action: Action | 'select' | 'display', value?: number | boolean | 'max' | Target | [number, number, boolean]) {
   pending = pending.then(() => window.replay.control(action, value)).catch(error => {
     usePlayback.setState({ error: String(error) })
   })
@@ -52,6 +53,23 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
   const [inspect, setInspect] = useState(true)
   const [links, setLinks] = useState<Links>({ wick: true, ladder: true, tape: true, queue: true, probabilities: true })
   const linksRef = useRef(links)
+  const key = `replay:display:v1:${day.id}`
+  const [display, setDisplay] = useState(() => loadDisplay(key))
+  const displayRef = useRef(display)
+  const sides = display.queue === 'Both' ? ['BID', 'ASK'] : [display.queue.toUpperCase()]
+  function update(change: Partial<Display>) {
+    const next = { ...display, ...change }
+    setDisplay(next)
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* Session only. */ }
+  }
+  function menu(label: string, field: 'interval' | 'depth' | 'queue' | 'probability', options: readonly string[]) {
+    return <select aria-label={label} value={display[field]} onChange={e => update({ [field]: e.target.value })}>
+      {options.map(name => <option key={name}>{name}</option>)}
+    </select>
+  }
+  useEffect(() => {
+    control('display', [intervals[display.interval], depths[display.depth], display.markers])
+  }, [display.interval, display.depth, display.markers])
   const link = (panel: keyof Links) => <button className="link" aria-label={`Link ${panel}`} aria-pressed={links[panel]}
     onClick={() => setLinks({ ...links, [panel]: !links[panel] })}>Link</button>
   function click(e: React.MouseEvent<HTMLCanvasElement>) {
@@ -61,12 +79,13 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
   }
   function seek(second: number) {
     const frame = usePlayback.getState().frame
-    if (frame) control('seek', second - scrubPreviewMs(frame.ms, frame.time, 0)/1000)
+    if (frame) control('seek', (Math.round(second*1000) - scrubPreviewMs(frame.ms, frame.time, 0))/1000)
   }
   useEffect(() => {
+    displayRef.current = display
     linksRef.current = links
     window.dispatchEvent(new Event('resize'))
-  }, [links, inspect])
+  }, [links, inspect, display])
   useEffect(() => {
     const view = plots(second => { if (linksRef.current.wick) seek(second) })
     const select = frameBuffer()
@@ -75,15 +94,18 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       requested = 0
       if (!latest) return
       usePlayback.setState({ frame: latest })
-      view.draw(latest, linksRef.current)
+      view.draw(latest, linksRef.current, displayRef.current)
     }
     const schedule = () => { requested ||= requestAnimationFrame(draw) }
     const off = window.replay.subscribe(json => {
       latest = select(JSON.parse(json))
       schedule()
     })
+    const ladder = document.getElementById('depth')!.parentElement!
+    ladder.addEventListener('scroll', schedule)
     window.addEventListener('resize', schedule)
     return () => {
+      ladder.removeEventListener('scroll', schedule)
       off(); cancelAnimationFrame(requested); window.removeEventListener('resize', schedule); view.remove()
     }
   }, [])
@@ -91,6 +113,10 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
     <header className="flex items-center gap-4">
       <button onClick={home}>Home</button><button onClick={browse}>Open a day</button>
       <h1>{day.symbol}</h1><span className="muted">{day.date}</span><span className="tag">REPLAY</span>
+      <select aria-label="Display preset" value="" onChange={e => update(presets[e.target.value])}>
+        <option value="" disabled>Presets</option>
+        {Object.keys(presets).map(name => <option key={name}>{name}</option>)}
+      </select>
       {error && <span className="ask">{error}</span>}
       <label className="ml-auto flex gap-2 items-center cursor-pointer">
         <input type="checkbox" checked={reveal} onChange={e => control('reveal', e.target.checked)} />
@@ -98,20 +124,29 @@ function Workspace({ day, home, browse }: { day: Day; home(): void; browse(): vo
       </label>
       <button aria-pressed={inspect} onClick={() => setInspect(!inspect)}>Inspector</button>
     </header>
-    <section><h2>Trades <small>1s OHLC</small>{link('wick')}</h2><div id="candles" className="flex-1 min-h-0" /></section>
-    <section className="row-span-2"><h2>Depth <small>Price / Qty / Orders</small>{link('ladder')}</h2><canvas id="depth" /></section>
-    {frame ? <Tape frame={frame} links={links} link={link('tape')} select={t => control('select', t)} seek={seek}/> : <section className="row-span-2"/>}
-    <section><h2 className="legend">Probability
-      <span className="bid">Bid fill</span><span className="ask">Ask fill</span><span className="gold">Toxic fill</span>
-      <span className="tag uppercase">{!regime ? 'RV unavailable' : regime === 'unassigned' ? 'Pooled' : `${regime} RV`}</span>{link('probabilities')}</h2><canvas id="probabilities" onClick={click}/></section>
-    <section className="col-span-3">
+    <section><h2>Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
+      <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
+      {link('wick')}</h2><canvas id="markers" hidden={!display.markers}/>
+      <div id="candles" className="flex-1 min-h-0"/></section>
+    <section className="row-span-2"><h2 title="Price / Qty / Orders">Depth {menu('Ladder depth', 'depth', Object.keys(depths))}{link('ladder')}</h2>
+      <div className="ladder"><canvas id="depth"/><div/></div></section>
+    {frame ? <Tape frame={frame} links={links} link={link('tape')} select={t => control('select', t)} seek={seek} display={display} update={update}/> : <section className="row-span-2"/>}
+    <section><h2 className="legend">
+      {menu('Probability mode', 'probability', probabilities)}
+      <span className="bid">Bid fill</span><span className="ask">Ask fill</span><span className="gold">Toxic</span>
+      <span className="tag uppercase">{!regime ? 'RV unavailable' : regime === 'unassigned' ? 'Pooled' : `${regime} RV`}</span>{link('probabilities')}</h2>
+      {display.probability === 'Both' && <small className="styles"><i/> Calibrated (values) <i/> Raw</small>}
+      <canvas id="probabilities" onClick={click}/></section>
+    <section className={'col-span-3 ' + (sides.length === 1 ? 'single' : '')}>
       <div className="grid grid-cols-2 divide-x divide-slate-700">
-        {['BID', 'ASK'].map(s => <h2 key={s} className="queue-head"><span className={s.toLowerCase()}>{s} <span className="queue-title">spawns</span> {s === 'BID' && link('queue')}</span>
-          <small>Price</small><small>Ahead</small><small>Queue · 1s</small><small>Outcome</small></h2>)}
+        {sides.map((s, i) => <h2 key={s} className="queue-head"><span className={s.toLowerCase()}>
+          {s} <span className="queue-title">spawns</span> {i === 0 && link('queue')}</span>
+          <small>Price</small><small>Ahead</small>
+          <small>{i === 0 ? <>Queue {menu('Queue side', 'queue', queues)}</> : 'Queue · 1s'}</small><small>Outcome</small></h2>)}
       </div>
-      <div className="orders"><canvas id="BID" onClick={click}/><canvas id="ASK" onClick={click}/></div>
+      <div className="orders">{sides.map(s => <canvas key={s} id={s} onClick={click}/>)}</div>
     </section>
-    {inspect && (frame ? <Inspector frame={frame}/> : <section className="inspector"/>)}
+    {inspect && (frame ? <Inspector frame={frame} probability={display.probability}/> : <section className="inspector"/>)}
     <Controls />
   </main>
 }

@@ -1,5 +1,4 @@
 import numpy as np
-import polars as pl
 
 from apps.replay.day import STRIDE, checkpoint_rows, event, restore
 from apps.replay.inventory import NS
@@ -10,7 +9,7 @@ START = 1741644000 * NS
 
 
 def test_bars_exclude_later_prints_in_same_second():
-    bars = Bars(pl.DataFrame({'ts_event': [0, 1, 2, NS, NS+1], 'price_tq': [4, 12, 2, 8, 20]}))
+    bars = Bars(np.array([0, 1, 2, NS, NS+1]), np.array([1, 3, .5, 2, 5]), 1000)
     assert bars.through(0) == []
     assert bars.through(2) == [[0, 1, 3, 1, 3]]
     assert bars.through(4) == [[0, 1, 3, .5, .5], [1, 2, 2, 2, 2]]
@@ -45,3 +44,12 @@ def test_checkpoint_seek_matches_linear_book_including_priority():
             resumed.apply(message)
     assert resumed.snapshot() == linear.snapshot()
     assert [o.order_id for o in resumed.bids[100]] == [2, 1]
+
+
+def test_bar_boundaries_use_integer_ns_at_every_interval():
+    for interval in (100, 1000, 5000, 15000, 60000):
+        width = interval * 1000000
+        timestamps = np.array([START, START+width-1, START+width, START+width+1])
+        bars = Bars(timestamps, np.array([1, 2, 3, 4]), interval)
+        assert bars.through(3) == [[START/NS, 1, 2, 1, 2], [(START+width)/NS, 3, 3, 3, 3]]
+        assert bars.through(4, 1) == [[(START+width)/NS, 3, 4, 3, 4]]

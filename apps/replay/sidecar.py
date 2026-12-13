@@ -18,6 +18,7 @@ from .inventory import DATASETS, FROZEN, NS, discover, inventory
 FPS = 30
 HISTORY = 24
 LARGE_TRADE = 50
+INTERVALS = (100, 1000, 5000, 15000, 60000)
 
 
 def navigation(labels, tape, probs):
@@ -42,10 +43,11 @@ def neighbors(times, now, bounds, start):
 
 
 class Bars:
-    def __init__(self, tape):
-        self.px = tape['price_tq'].to_numpy() / 4
-        seconds = tape['ts_event'].to_numpy() // NS
-        self.times, self.first = np.unique(seconds, return_index=True)
+    def __init__(self, timestamps, prices, interval):
+        self.px = prices
+        buckets = timestamps // (interval * 1000000)
+        self.first = np.flatnonzero(np.diff(buckets, prepend=-1))
+        self.times = buckets[self.first] * interval / 1000
         self.high = np.maximum.reduceat(self.px, self.first)
         self.low = np.minimum.reduceat(self.px, self.first)
 
@@ -53,10 +55,10 @@ class Bars:
         if not count:
             return []
         last = int(self.first.searchsorted(count)) - 1
-        rows = [[int(self.times[i]), self.px[self.first[i]], self.high[i], self.low[i],
+        rows = [[float(self.times[i]), self.px[self.first[i]], self.high[i], self.low[i],
                  self.px[self.first[i+1]-1]] for i in range(max(0, last-limit+1), last)]
         partial = self.px[self.first[last]:count]
-        return rows + [[int(self.times[last]), partial[0], partial.max(), partial.min(), partial[-1]]]
+        return rows + [[float(self.times[last]), partial[0], partial.max(), partial.min(), partial[-1]]]
 
 
 def outcome(label, filled, toxic, now, last_event, reveal):
@@ -88,6 +90,22 @@ def counts(prefix, past, recent):
     fills, toxic = prefix[:, past - len(recent)//2]
     return dict(spawns=2*past, fills=int(fills) + sum(f for f, _ in recent),
                 toxic=int(toxic) + sum(t for _, t in recent))
+
+
+def outcome_markers(bars, interval, spawns, prefix, past, recent):
+    # Only use export flags beyond the FIFO window, as for observed Day counts.
+    starts = np.array([round(b[0] * 1000) for b in bars], dtype=np.int64)
+    settled = past - len(recent)//2
+    bounds = np.minimum(settled, spawns.searchsorted(
+        np.array([starts, starts + interval]) * 1000000))
+    flags = prefix[:, bounds[1]] > prefix[:, bounds[0]]
+    for ts, fill, toxic in recent:
+        ms = ts // 1000000
+        i = starts.searchsorted(ms - ms % interval)
+        if i < len(starts) and starts[i] == ms - ms % interval:
+            flags[0, i] |= fill
+            flags[1, i] |= toxic
+    return [[bars[i][0], bool(flags[1, i])] for i in np.flatnonzero(flags[0])]
 
 
 class Replay:
@@ -125,7 +143,15 @@ class Replay:
             raise ValueError('Missing F_LAST boundary')
         self.trades = np.flatnonzero((self.data['action'] == 'T').to_numpy())
         self.tape = self.data[self.trades].select('ts_event', 'side', 'price_tq', 'size')
-        self.bars = Bars(self.tape)
+        self.interval, self.depth, self.markers = 1000, 10, False
+        timestamps = self.tape['ts_event'].to_numpy()
+        prices = self.tape['price_tq'].to_numpy() / 4
+        self.bars = {1000: Bars(timestamps, prices, 1000)}
+        then = monotonic()
+        for interval in INTERVALS:
+            if interval != 1000:
+                self.bars[interval] = Bars(timestamps, prices, interval)
+        print(f'Additional bar indexes: {monotonic()-then:.3f}s')
         self.volume = np.r_[0, self.tape['size'].cast(pl.Int64).to_numpy().cumsum()]
         self.tape = self.tape.with_columns(acc=pl.col('size').cast(pl.Int64).cum_sum().over(
             pl.col('ts_event') // NS, 'price_tq'))
@@ -214,6 +240,12 @@ class Replay:
             # A queue trace selects a tick but keeps its parent spawn in the Inspector.
             if self.pinned:
                 self.source = 'event' if value.get('source') == 'event' else 'spawn'
+        elif action == 'display':
+            interval, depth, markers = value
+            if (type(interval) is not int or interval not in INTERVALS or type(depth) is not int
+                    or depth not in (5, 10, 25, 0) or type(markers) is not bool):
+                raise ValueError('Invalid display settings')
+            self.interval, self.depth, self.markers = interval, depth, markers
         elif action == 'play':
             self.playing = bool(value) and self.index < self.limit
         elif action == 'speed' and value in (0.1, 0.25, 0.5, 1, 2, 5, 10, 'max'):
@@ -277,6 +309,16 @@ class Replay:
                     spread=row['spread_tq'], bid=row['bid_sz_00'], ask=row['ask_sz_00'], regime=row['regime'],
                     raw=[row['raw_'+k] for k in classes], calibrated=[row[k] for k in classes])
 
+    def bar_markers(self, bars):
+        if not self.markers:
+            return []
+        recent = []
+        for item in self.labels:
+            _, label, fill, _, _ = item
+            filled = fill == 1 and (self.reveal or label.fill_time_ns >= 0)
+            recent.append((label.timestamp_ns, filled, self.status(item) == 'Toxic'))
+        return outcome_markers(bars, self.interval, self.spawns, self.prefix, self.next_spawn, recent)
+
     def day_detail(self):
         recent = []
         # Reveal applies to individual orders, not the observed Day totals.
@@ -288,15 +330,17 @@ class Replay:
         return dict(**self.identity, regime=regime, **counts(self.prefix, self.next_spawn, recent))
 
     def frame(self):
-        snap = self.book.snapshot()
-        depth = {s: [[snap[f'{s}_px_{i:02}'], snap[f'{s}_sz_{i:02}'], snap[f'{s}_ct_{i:02}']]
-                     for i in range(10)] for s in ('bid', 'ask')}
+        depth = {}
+        for side, levels in (('bid', self.book.bids), ('ask', self.book.asks)):
+            count = min(self.depth or len(levels), len(levels))
+            depth[side] = [self.book._level_info(levels, i) for i in range(count)]
         n = int(self.trades.searchsorted(self.index))
         tape = [[ts // 1000000, side, px, size, acc, int(self.trades[i])]
                 for i, (ts, side, px, size, acc) in enumerate(self.tape.slice(max(0, n-48), min(n, 48)).iter_rows(), max(0, n-48))]
-        bars = self.bars.through(n)
+        index = self.bars[self.interval]
+        bars = index.through(n)
         stop = n
-        for bar, start in zip(reversed(bars), reversed(self.bars.first[:self.bars.first.searchsorted(n)])):
+        for bar, start in zip(reversed(bars), reversed(index.first[:index.first.searchsorted(n)])):
             bar.extend([int(self.volume[stop]-self.volume[start]), int(stop-start)])
             stop = start
         queue = []
@@ -311,10 +355,12 @@ class Replay:
         first = int(self.spawns.searchsorted(self.now - 30 * NS))
         curves = {}
         for side, rows in self.sides.items():
-            curves[side] = [[(ts-self.now)/NS, round(1-p, 5), round(t, 5), int(self.boundaries[first+j]), first+j]
-                            for j, (ts, p, t) in enumerate(
+            curves[side] = [[(ts-self.now)/NS, round(1-p, 5), round(t, 5), int(self.boundaries[first+j]), first+j,
+                             round(1-raw, 5), round(raw_t, 5)]
+                            for j, (ts, p, t, raw, raw_t) in enumerate(
                             rows.slice(first, self.next_spawn-first).select('timestamp_ns', 'p_no_fill',
-                                                                          'p_toxic').iter_rows()) if p is not None]
+                                                                          'p_toxic', 'raw_p_no_fill', 'raw_p_toxic').iter_rows())
+                            if p is not None]
         return dict(time=(self.now-self.start)/NS, ms=self.now//1000000, index=self.index,
                     playing=self.playing, reveal=self.reveal, speed=self.speed, regime=day['regime'],
                     selection=dict(ns=str(self.now), source=self.source, spawn=self.spawn_detail(),
@@ -323,6 +369,7 @@ class Replay:
                     coverage=[(t-self.start)/NS for t in self.coverage],
                     stream=[(t-self.start)/NS for t in self.stream],
                     jumps={k: neighbors(v, self.now, self.bounds, self.start) for k, v in self.navigation.items()},
+                    interval=self.interval, markers=self.bar_markers(bars), depth=self.depth,
                     bars=bars, tape=tape, queue=queue, curves=curves, **depth)
 
 

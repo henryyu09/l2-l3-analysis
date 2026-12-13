@@ -32,7 +32,10 @@ def test_exact_tick_and_spawn_details_regate_after_backward_selection():
                for s in ('BID', 'ASK')}
     r.prefix = cumulative(r.sides)
     r.index, r.reveal, r.pinned = -1, False, None
+    r.command('display', [100, 5, True])
+    bars = [[0]]
     r.seek(2)
+    assert r.bar_markers(bars) == []
     assert r.event_detail() is None and r.spawn_detail() is None and r.day_detail()['regime'] is None
     r.command('select', dict(event=2, spawn=0, side='ASK', source='event'))
     assert r.source == 'event'
@@ -42,15 +45,21 @@ def test_exact_tick_and_spawn_details_regate_after_backward_selection():
                                     spread=1, bid=1, ask=5, regime='mid', raw=[.8, .1, .1], calibrated=[.7, .2, .1])
     r.command('event')
     assert r.spawn_detail()['status'] == 'Filled'
+    assert r.bar_markers(bars) == [[0, False]]
     assert r.day_detail() == dict(**r.identity, regime='mid', spawns=2, fills=1, toxic=0)
     r.command('event')
     assert r.spawn_detail()['status'] == 'Toxic' and r.day_detail()['toxic'] == 1
+    assert r.bar_markers(bars) == [[0, True]]
     r.command('select', dict(event=1, spawn=0, side='BID'))
+    assert r.bar_markers(bars) == []
     assert r.source == 'spawn'
     before = r.day_detail()
     assert r.spawn_detail()['status'] == 'Open' and before['fills'] == 0
     r.command('reveal', True)
     assert r.spawn_detail()['status'] == 'Toxic'
     assert r.day_detail() == before
+    assert r.bar_markers(bars) == [[0, True]]
+    r.command('display', [100, 5, False])
+    assert r.bar_markers(bars) == []
     r.command('seek', 3 / NS)
     assert r.source == 'time' and r.pinned is None

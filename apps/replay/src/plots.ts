@@ -1,3 +1,4 @@
+import type { Display } from './display'
 import { CandlestickSeries, ColorType, createChart, type UTCTimestamp } from 'lightweight-charts'
 
 const bid = '#41dac1', ask = '#ff807e', ink = '#dce5f3', muted = '#8a9bb2', grid = '#222d3c'
@@ -28,7 +29,8 @@ export type Frame = TransportFrame & {
   day: { dataset: string; symbol: string; date: string; begin: string; end: string; spawns: number; fills: number; toxic: number }
   regime: string | null; bid: Level[]; ask: Level[]; queue: Row[]
   tape: [number, string, number, number, number, number][]; bars: [UTCTimestamp, number, number, number, number, number, number][]
-  curves: Record<Side, [number, number, number, number, number][]>
+  curves: Record<Side, [number, number, number, number, number, number, number][]>
+  interval: number; depth: number; markers: [UTCTimestamp, boolean][]
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
 export function scrubPreviewMs(ms: number, time: number, scrub: number) {
@@ -37,6 +39,7 @@ export function scrubPreviewMs(ms: number, time: number, scrub: number) {
   const startMs = ms - Math.floor(elapsedNs / 1e6)
   return startMs + Math.round(scrub * 1000)
 }
+export const barTime = (f: Frame) => (f.ms - f.ms % f.interval)/1000
 const price = (px: number) => (px / 4).toFixed(2)
 
 function surface(id: string) {
@@ -79,38 +82,71 @@ export function ladderHighlight(book: Pick<Frame, 'ask' | 'bid'>, selected?: Sel
   if (price != null) return { price, side: null, outside: false }
 }
 
-function depth(f: Frame, selected?: Selection) {
-  const { c, w, h, text } = surface('depth')
-  const levels = [...f.ask].reverse().concat(f.bid)
-  const max = Math.max(1, ...levels.map(row => row[1]))
-  const highlight = ladderHighlight(f, selected)
-  const extra = highlight?.outside ? 22 : 0
-  const offset = highlight?.side === 'ASK' ? extra : 0
-  const step = (h - 26 - extra) / 20
+export function visibleDepth(levels: Level[], step: number, height: number, edge: number) {
+  const first = Math.max(0, Math.ceil((edge-height)/step))
+  const end = Math.max(first, Math.floor(edge/step + 1e-8))
+  return { rows: levels.slice(first, end), offset: first * step }
+}
+
+const pinHeight = 22
+
+export function ladderLayout(f: Pick<Frame, 'ask' | 'bid'>, step: number, h: number, middle: number, selected?: Selection) {
+  const bidEdge = h-middle-26
+  let asks = visibleDepth(f.ask, step, h, middle)
+  let bids = visibleDepth(f.bid, step, h, bidEdge)
+  // Decide whether to pin before reserving space so a visible spawn stays in place.
+  const highlight = ladderHighlight({ ask: asks.rows, bid: bids.rows }, selected)
   if (highlight?.outside) {
-    const y = highlight.side === 'ASK' ? 0 : h - extra
-    c.fillStyle = '#384364'; c.fillRect(0, y, w, extra)
-    text(w * .38, y + extra/2, price(highlight.price), highlight.side === 'ASK' ? ask : bid)
-    text(w * .92, y + extra/2, `${highlight.side} spawn`, muted)
+    // Either side can scroll into the pin. Measure each edge from the unpinned viewport.
+    const top = highlight.side === 'ASK' ? pinHeight : 0
+    const bottom = highlight.side === 'BID' ? pinHeight : 0
+    asks = visibleDepth(f.ask, step, h-pinHeight, middle-top)
+    bids = visibleDepth(f.bid, step, h-pinHeight, bidEdge-bottom)
   }
-  for (const [i, [px, size, count]] of levels.entries()) {
-    if (!px) continue
-    const y = offset + (i + .5) * step + (i < 10 ? 0 : 26)
-    const color = i < 10 ? ask : bid
-    if (px === highlight?.price && (!highlight.side || highlight.side === (i < 10 ? 'ASK' : 'BID'))) {
-      c.fillStyle = '#384364'; c.fillRect(0, y-step/2, w, step)
+  return { asks, bids, highlight }
+}
+
+function depth(f: Frame, reset: boolean, selected?: Selection) {
+  const { c, w, h, text } = surface('depth')
+  const scroller = c.canvas.parentElement!
+  const half = (h - 26)/2
+  const step = Math.max(17, half / (f.depth || 25))
+  const above = Math.max(0, Math.ceil(step * f.ask.length - half))
+  const below = Math.max(0, Math.ceil(step * f.bid.length - half))
+  const spacer = scroller.lastElementChild as HTMLElement
+  spacer.style.height = `${above + below}px`
+  if (reset || scroller.scrollTop === Number(spacer.dataset.center)) scroller.scrollTop = above
+  spacer.dataset.center = String(above)
+  const middle = half + above - scroller.scrollTop
+  const { asks, bids, highlight } = ladderLayout(f, step, h, middle, selected)
+  const max = Math.max(1, ...asks.rows.concat(bids.rows).map(row => row[1]))
+  for (const side of sides) {
+    const up = side === 'ASK', color = up ? ask : bid
+    const { rows, offset } = up ? asks : bids
+    for (const [i, [px, size, count]] of rows.entries()) {
+      if (!px) continue
+      const distance = offset + (i+.5)*step
+      const y = up ? middle-distance : middle+26+distance
+      if (px === highlight?.price && (!highlight.side || highlight.side === side)) {
+        c.fillStyle = '#384364'; c.fillRect(0, y-step/2, w, step)
+      }
+      c.fillStyle = color + '26'
+      c.fillRect(w*.45, y-step/2+1, size/max*w*.52, step-2)
+      text(w*.38, y, price(px), color)
+      text(w*.68, y, size)
+      text(w*.92, y, count, muted)
     }
-    c.fillStyle = color + '26'
-    c.fillRect(w * .45, y - step / 2 + 1, size / max * w * .52, step - 2)
-    text(w * .38, y, price(px), color)
-    text(w * .68, y, size)
-    text(w * .92, y, count, muted)
   }
   c.fillStyle = grid
-  const middle = offset + 10 * step + 13
-  c.fillRect(0, middle - 12, w, 24)
-  const topAsk = f.ask[0][0], topBid = f.bid[0][0]
-  text(w / 2, middle, topAsk && topBid ? `${topAsk - topBid} tick spread` : 'No spread', ink, 'center')
+  c.fillRect(0, middle+1, w, 24)
+  const topAsk = f.ask[0]?.[0], topBid = f.bid[0]?.[0]
+  text(w/2, middle+13, topAsk && topBid ? `${topAsk-topBid} tick spread` : 'No spread', ink, 'center')
+  if (highlight?.outside) {
+    const y = highlight.side === 'ASK' ? 0 : h-pinHeight
+    c.fillStyle = '#384364'; c.fillRect(0, y, w, pinHeight)
+    text(w*.38, y+pinHeight/2, price(highlight.price), highlight.side === 'ASK' ? ask : bid)
+    text(w*.92, y+pinHeight/2, `${highlight.side} spawn`, muted)
+  }
 }
 
 export function pick(f: Frame, canvas: HTMLCanvasElement, x: number, y: number): Target | undefined {
@@ -133,7 +169,11 @@ export function pick(f: Frame, canvas: HTMLCanvasElement, x: number, y: number):
   }
 }
 
-function probabilities(f: Frame, selected?: Selection) {
+export function series(mode: Display['probability']) {
+  return mode === 'Raw' ? [5, 6] as const : mode === 'Calibrated' ? [1, 2] as const : [1, 2, 5, 6] as const
+}
+
+function probabilities(f: Frame, mode: Display['probability'], selected?: Selection) {
   const { c, w, h, text } = surface('probabilities')
   const width = w - 125
   const x = (t: number) => 46 + width * (1 + t / 30)
@@ -155,8 +195,10 @@ function probabilities(f: Frame, selected?: Selection) {
     if (point) {
       c.fillStyle = '#a9baff'; c.fillRect(x(point[0])-1, y(1), 2, half-18)
     }
-    for (const key of [1, 2] as const) {
-      c.strokeStyle = key === 1 ? color : '#eab866'
+    for (const key of series(mode)) {
+      const fill = key === 1 || key === 5
+      c.setLineDash(key >= 5 && mode === 'Both' ? [4, 3] : [])
+      c.strokeStyle = fill ? color : '#eab866'
       c.lineWidth = 1.5
       c.beginPath()
       pts.forEach((p, j) => {
@@ -165,7 +207,7 @@ function probabilities(f: Frame, selected?: Selection) {
       })
       c.stroke()
       const value = pts.at(-1)?.[key]
-      text(w - 12, y(.5) + (key === 1 ? 0 : 17), value == null ? '-' : `${(value*100).toFixed(1)}%`, c.strokeStyle)
+      if (mode !== 'Both' || key < 5) text(w - 12, y(.5) + (fill ? 0 : 17), value == null ? '-' : `${(value*100).toFixed(1)}%`, c.strokeStyle)
     }
   }
   for (let t = -30; t <= 0; t += 5) text(x(t), h-10, t ? `${t}s` : 'Now', muted, 'center')
@@ -173,6 +215,7 @@ function probabilities(f: Frame, selected?: Selection) {
 
 function queue(f: Frame, selected?: Selection) {
   for (const side of sides) {
+    if (!document.getElementById(side)) continue
     const { c, w, text } = surface(side)
     const color = side === 'BID' ? bid : ask
     const rows = f.queue.filter(r => r[0] === side)
@@ -214,16 +257,37 @@ export function plots(select: (second: number) => void) {
   })
   const candles = chart.addSeries(CandlestickSeries, { upColor: bid, downColor: ask,
     wickUpColor: bid, wickDownColor: ask, borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .25 } })
+  function drawMarkers(f: Frame) {
+    const { c, w, text } = surface('markers')
+    const scale = chart.timeScale()
+    const width = Math.min(5, Math.max(1, scale.options().barSpacing - .5))
+    for (const [time, toxic] of f.markers) {
+      const x = scale.timeToCoordinate(time)
+      if (x == null) continue
+      c.fillStyle = bid; c.fillRect(x-width/2, 3, width, 5)
+      if (toxic) { c.fillStyle = ask; c.fillRect(x-width/2, 13, width, 5) }
+    }
+    c.font = '10px system-ui'
+    text(w-12, 6, 'Fill', bid)
+    text(w-12, 16, 'Toxic', ask)
+  }
   chart.subscribeClick(({ time }) => {
     if (typeof time === 'number') select(time)
   })
   let previous: Frame | undefined
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+    if (previous && !document.getElementById('markers')?.hidden) drawMarkers(previous)
+  })
   return {
-    draw(f: Frame, links: Links) {
-      const highlight = (time: number) => links.wick && time === Math.floor(f.ms/1000)
+    draw(f: Frame, links: Links, display: Display) {
+      if (previous?.interval !== f.interval) {
+        const format = (time: unknown) => clock(Math.round(Number(time)*1000)).slice(0, f.interval === 100 ? 10 : 8)
+        chart.applyOptions({ localization: { timeFormatter: format }, timeScale: { tickMarkFormatter: format, tickMarkMaxCharacterLength: f.interval === 100 ? 13 : 10 } })
+      }
+      const highlight = (time: number) => links.wick && time === barTime(f)
         ? { color: '#a9baff', wickColor: '#a9baff' } : {}
       const latest = f.bars.at(-1)
-      const same = latest && previous?.bars.at(-1)?.[0] === latest[0] && f.index >= previous.index
+      const same = latest && previous?.interval === f.interval && previous.bars.at(-1)?.[0] === latest[0] && f.index >= previous.index
       if (same) {
         const [time, open, high, low, close] = latest
         candles.update({ time, open, high, low, close, ...highlight(time) })
@@ -231,7 +295,10 @@ export function plots(select: (second: number) => void) {
         candles.setData(f.bars.map(([time, open, high, low, close]) => ({ time, open, high, low, close, ...highlight(time) })))
         chart.timeScale().fitContent()
       }
-      depth(f, linked(links, 'ladder', f)); probabilities(f, linked(links, 'probabilities', f)); queue(f, linked(links, 'queue', f))
+      if (display.markers) drawMarkers(f)
+      depth(f, previous?.depth !== f.depth, linked(links, 'ladder', f))
+      probabilities(f, display.probability, linked(links, 'probabilities', f))
+      queue(f, linked(links, 'queue', f))
       previous = f
     },
     remove: () => chart.remove(),

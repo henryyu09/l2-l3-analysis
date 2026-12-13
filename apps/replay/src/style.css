@@ -104,3 +104,20 @@ button:disabled { opacity: .6; cursor: default; }
 .day.columns { position: sticky; top: 0; background: #192331; }
 .day span:last-child:not(:nth-child(5)) { justify-self: end; }
 .day:focus-visible { outline-offset: -2px; }
+
+main h2 select { height: 24px; font-size: 12px; padding: 0 4px; }
+main h2 label { font-size: 12px; font-weight: 400; cursor: pointer; }
+main .row-span-2 h2 { padding-inline: 6px; gap: 5px; }
+.ladder { flex: 1; overflow-y: auto; scrollbar-width: thin; overflow-anchor: none; }
+.ladder canvas { position: sticky; top: 0; height: 100%; }
+.single .orders, .single .grid { grid-template-columns: 1fr; }
+.styles { display: flex; align-items: center; gap: 5px; font-size: 11px; padding-left: 6px; }
+.styles i { width: 18px; border-top: 2px solid; margin-left: 6px; }
+.styles i + i { border-top-style: dashed; }
+@media(max-width: 1190px) {
+  main.expanded h2:not(.queue-head) { padding-inline: 5px; gap: 5px; }
+  main.expanded h2 select { font-size: 11px; padding: 0 2px; }
+  .queue-head .link { margin-left: 0; }
+}
+#markers { flex: none; height: 21px; }
+#markers[hidden] { display: none; }

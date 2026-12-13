@@ -66,7 +66,7 @@ Cache keys include source file sizes and modification times, and prediction keys
   Seconds are optional and fractional seconds accept up to nine digits.
   Enter confirms and Esc cancels.
   The dialog rejects times outside the active range.
-- Click a candle to seek to the start of its UTC second, limited to the active range.
+- Click a candle to seek to the start of its UTC interval, limited to the active range.
   The candle can disappear until its first trade occurs again.
   Chart clicks, Go To, jumps and scrub seeks preserve play or pause unless the clock reaches the end.
 - **Space** toggles play and pause.
@@ -109,13 +109,13 @@ Click a trade to select its exact event, even when several events share a timest
 Click a probability curve to select the closest decision by time on that side.
 Click a queue trace to select the nearest recorded queue change, or click the row outside the trace to select its spawn.
 Charts and tables display rounded times, but these clicks use source row indices.
-A candle or bar selects its UTC second as described above.
+A candle or bar selects its UTC interval start as described above.
 
 Use **Inspector** to hide or show the right panel.
 
 - **Spawn** shows the chosen side and decision while it remains in the queue window.
   Other seeks and steps default to the latest bid decision at or before the playhead.
-  The tab shows initial queue depth, touch sizes, raw and calibrated class probabilities, and the same gated status as the queue.
+  The tab shows initial queue depth, touch sizes, the selected class probabilities, and the same gated status as the queue.
   With Reveal off, a backward seek hides later outcomes again.
 - **Event** shows the selected MBO row, including its exact UTC timestamp and order ID.
   Between events it reports no tick rather than substituting the last row.
@@ -128,6 +128,39 @@ Use **Inspector** to hide or show the right panel.
 Days without tick coverage cannot open the replay or Inspector.
 Missing decisions, predictions and regime assignments appear as unavailable, not as zeros.
 
+## Display controls
+
+- **Trades** groups prints into 100ms, 1s, 5s, 15s or 1m UTC bars.
+  The sidecar indexes all five intervals at day load and computes the partial bar through the selected event.
+  The **Bar** tape uses the same interval.
+- **Outcome Markers** starts off.
+  A green mark identifies a candle with at least one filled spawn on either side.
+  A red mark also appears if at least one of those fills is toxic.
+  Marks refer to the spawn's bar, not the time of execution.
+  A fill must have occurred and toxicity must have reached its adverse observation before the respective mark appears.
+  A backward seek removes later observations.
+  **Reveal all outcomes** bypasses these gates only for decisions already reached, never for Day counts.
+  Intervals without trades have no candle or marker.
+- **Depth** shows Top 5, Top 10, Top 25 or All live levels per side.
+  Scroll to see levels outside the viewport.
+- **Queue** shows Bid, Ask or Both.
+- **Raw**, **Calibrated** and **Both** control both probability curves and the Inspector's class columns.
+  In Both mode, solid lines and the chart's numeric values are calibrated, and dashed lines are raw.
+
+Choose a display preset in the header:
+
+- **Default**: 1s bars, markers off, Top 10, both queue sides and calibrated probabilities.
+  Tape shows all sides and sizes in time order with both optional columns.
+- **Ladder Focus**: Default with Top 25 and Spawn tape.
+- **Chart Review**: Default with 15s bars, markers on, Top 5, both probability series and Bar tape.
+
+Each preset resets all display controls, including hidden tape filters, sort and columns.
+Changes save automatically in localStorage under `replay:display:v1:<dataset>:<trading-date>`.
+Opening the same day restores its display settings after a restart.
+New days and invalid settings use Default.
+If storage is unavailable, changes apply only to the current workspace.
+Display settings do not restore a day, clock, links, Reveal, Inspector tab or bookmarks.
+
 ## Tape views
 
 Each view ends at the playhead and uses a bounded window.
@@ -138,14 +171,14 @@ Each view ends at the playhead and uses a bounded window.
   **Time** restores execution order, including ties.
   Toggle **Aggressor** for the trade side and **Accumulated** for running quantity at that price within the UTC second.
   The running quantity includes earlier prints outside the filter and window.
-- **Bar** shows OHLC, volume and trade count for the latest 48 traded seconds, including the partial current bar.
+- **Bar** shows OHLC, volume and trade count for the latest 48 traded intervals, including the partial current bar.
 - **Spawn** shows the latest 24 decisions on each side with calibrated fill and joint toxic-fill probabilities and gated status.
 
 ## Read the replay
 
 - Prices are ES points.
-  Candles show the latest 150 traded seconds and exclude future trades from the current second.
-  Empty seconds have no candle.
+  Candles show the latest 150 traded intervals and exclude future trades from the current bar.
+  Empty intervals have no candle.
 - Scroll the paired queue tables to inspect the latest 24 spawns per side.
   Ahead shows the initial and remaining quantities for a one-lot order at the touch.
   The line traces changes over the first second, with millisecond display resolution.
@@ -153,7 +186,7 @@ Each view ends at the playhead and uses a bounded window.
   Expiry appears after one second.
   Toxicity appears on the first observed event at least one second after fill.
   Reveal all outcomes bypasses these gates for already spawned orders only.
-- The chart shows calibrated fill probability and joint toxic-fill probability, not toxicity conditional on fill.
+- The chart shows fill probability and joint toxic-fill probability, not toxicity conditional on fill.
   It uses the frozen stride-one TCN pipeline from `scripts/ticket12_predict.py`.
   The first 50 spawns per side have no prediction.
   The background band uses one regime for the entire session, based on five prior days of realized volatility.

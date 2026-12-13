@@ -1,0 +1,32 @@
+export const intervals = { '100ms': 100, '1s': 1000, '5s': 5000, '15s': 15000, '1m': 60000 }
+export const depths = { 'Top 5': 5, 'Top 10': 10, 'Top 25': 25, 'All': 0 }
+export const queues = ['Bid', 'Ask', 'Both'] as const
+export const probabilities = ['Raw', 'Calibrated', 'Both'] as const
+export type Display = {
+  interval: keyof typeof intervals; markers: boolean; depth: keyof typeof depths
+  queue: typeof queues[number]; probability: typeof probabilities[number]
+  mode: string; sort: string; minimum: string; sideFilter: string; aggressor: boolean; accumulated: boolean
+}
+const defaults: Display = {
+  interval: '1s', markers: false, depth: 'Top 10', queue: 'Both', probability: 'Calibrated',
+  mode: 'Tape', sort: 'Time', minimum: '', sideFilter: 'All', aggressor: true, accumulated: true,
+}
+export const presets: Record<string, Display> = {
+  Default: defaults,
+  'Ladder Focus': { ...defaults, depth: 'Top 25', mode: 'Spawn' },
+  'Chart Review': { ...defaults, interval: '15s', depth: 'Top 5', markers: true, probability: 'Both', mode: 'Bar' },
+}
+
+export const validMinimum = (value: string) => value === '' || (/^\d+$/.test(value) && Number.isSafeInteger(+value))
+
+export function loadDisplay(key: string, storage = () => window.localStorage): Display {
+  try {
+    const d = JSON.parse(storage().getItem(key) ?? 'null')
+    if (d && Object.keys(intervals).includes(d.interval) && Object.keys(depths).includes(d.depth) &&
+        queues.includes(d.queue) && probabilities.includes(d.probability) && ['Tape','Bar','Spawn'].includes(d.mode) &&
+        ['Time','Price','Size','Accumulated'].includes(d.sort) && ['All','Buy','Sell'].includes(d.sideFilter) &&
+        typeof d.minimum === 'string' && validMinimum(d.minimum) &&
+        [d.markers, d.aggressor, d.accumulated].every(v => typeof v === 'boolean')) return d
+  } catch { /* Invalid JSON or unavailable storage. */ }
+  return defaults
+}
