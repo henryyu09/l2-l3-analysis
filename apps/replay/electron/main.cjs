@@ -1,7 +1,8 @@
 const { app, BrowserWindow, clipboard, ipcMain, dialog } = require('electron')
 const { randomBytes } = require('node:crypto')
 const { spawn } = require('node:child_process')
-const { writeFile } = require('node:fs/promises')
+const { open, rename, rm, writeFile } = require('node:fs/promises')
+const { sliceDocument } = require('../src/slice.ts')
 const { createInterface } = require('node:readline')
 const path = require('node:path')
 const { setTimeout: sleep } = require('node:timers/promises')
@@ -96,6 +97,25 @@ async function start() {
     const response = await request('/cancel', { method: 'POST' })
     if (!response.ok) throw new Error('Cannot cancel replay load')
   })
+  ipcMain.handle('slice', async (event, day, format, request_) => {
+    trusted(event)
+    const { start, end, side, probability, whole } = request_ ?? {}
+    const id = `${day?.dataset}:${day?.date}`
+    if (!dayId.test(id) || !['json', 'csv'].includes(format) ||
+        !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+        !['BOTH', 'BID', 'ASK'].includes(side) || !['raw', 'calibrated', 'both'].includes(probability) ||
+        typeof whole !== 'boolean') throw new Error('Invalid slice request')
+    const response = await request('/slice', { method: 'POST',
+      body: JSON.stringify({ day: id, start, end, side, probability, whole }) })
+    if (!response.ok) throw new Error('Cannot read the day slice')
+    const pages = sliceDocument(response.body.pipeThrough(new TextDecoderStream()), day, format)
+    try {
+      const { value: name } = await pages.next()
+      await saveDocument(name, pages)
+    } finally {
+      await pages.return()
+    }
+  })
   ipcMain.handle('control', async (event, action, value) => {
     trusted(event)
     if (!actions.includes(action)) throw new Error('Invalid control action')
@@ -106,11 +126,7 @@ async function start() {
   ipcMain.handle('save', async (event, name, content) => {
     trusted(event)
     if (typeof content !== 'string') throw new Error('Invalid export contents')
-    const file = checkedName(name, ['json', 'csv'])
-    const target = await chooseFile(file, file.endsWith('.json') ? 'JSON' : 'CSV')
-    if (!target) return false
-    await writeFile(target, content)
-    return true
+    await saveDocument(name, [content])
   })
   ipcMain.handle('screenshot', async (event, name) => {
     trusted(event)
@@ -138,6 +154,26 @@ async function start() {
   })
   if (process.env.REPLAY_DEV === '1') await win.loadURL('http://127.0.0.1:5173')
   else await win.loadFile(path.join(__dirname, '../dist/index.html'))
+}
+
+// A dialog authorizes one document. No path or writable handle leaves this scope.
+async function saveDocument(name, chunks) {
+  const file = checkedName(name, ['json', 'csv'])
+  const chosen = await chooseFile(file, file.endsWith('.json') ? 'JSON' : 'CSV')
+  if (!chosen) return
+  const temp = path.join(path.dirname(chosen), `.replay-${randomBytes(16).toString('hex')}.tmp`)
+  const handle = await open(temp, 'wx', 0o600)
+  try {
+    try {
+      for await (const chunk of chunks) await handle.writeFile(chunk)
+    } finally {
+      await handle.close()
+    }
+    await rename(temp, chosen)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
 }
 
 async function chooseFile(file, label) {

@@ -211,6 +211,9 @@ def test_frame_omits_profile_when_disabled_and_includes_it_when_enabled():
     replay.source, replay.pinned, replay.session_only = 'time', None, False
     replay.coverage, replay.stream, replay.navigation = [], [], {}
     replay.regimes, replay.auctions = [], []
+    # The frame carries the session report, which a loaded day computes once.
+    replay.summary = {}
+    replay.regime_names, replay.regime_totals = [], np.zeros((0, 1), dtype=int)
 
     frame = replay.frame()
     assert 'profile' not in frame

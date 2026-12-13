@@ -50,6 +50,19 @@ export type Profile = {
   // that the prior-session carry lines use.
   levels: Levels | null; total: number
 }
+// The session report of one loaded day. The day values are computed once at
+// load, and the regime coverage follows the playhead, so the renderer never
+// computes a report number of its own.
+export type DayReport = {
+  session: { open: string; close: string }
+  prints: number; volume: number
+  ticks: { high: number | null; low: number | null; span: number | null }
+  vwap: number | null
+  levels: Levels | null
+  spawns: number; gaps: number
+  brier: { samples: number; raw: number | null; calibrated: number | null }
+  regimes: { named: [string, number][]; decisions: number; missing: number }
+}
 export type Frame = TransportFrame & {
   version: number; reveal: boolean; prints: number
   selection: Selection; firstEvent: number
@@ -66,6 +79,7 @@ export type Frame = TransportFrame & {
   // dataset holds no earlier session to carry.
   carry: PriorLevels | null
   profile?: Profile
+  report: DayReport
 }
 export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 23)
 export function scrubPreviewMs(ms: number, time: number, scrub: number) {

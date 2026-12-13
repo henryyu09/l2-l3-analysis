@@ -1,5 +1,6 @@
 """One local clock, one authenticated consumer. Run with python -m apps.replay.sidecar."""
 from collections import deque
+from datetime import UTC, datetime
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -325,6 +326,12 @@ def outcome(label, filled, toxic, now, last_event, reveal):
     return 'Unknown' if toxic is None else ('Toxic' if toxic else 'Benign')
 
 
+# One exported label pair per observed outcome class. A decision still inside
+# the one-second window names no class, so its cells stay empty.
+OBSERVED = dict(Open=(None, None), Unknown=(None, None), Expired=(0, None),
+                Filled=(1, None), Benign=(1, 0), Toxic=(1, 1))
+
+
 def cumulative(sides):
     # Paired spawns are at least 100 ms apart. Everything outside the FIFO
     # window has passed both one-second horizons at the last observed event.
@@ -340,6 +347,80 @@ def counts(prefix, past, recent):
     fills, toxic = prefix[:, past - len(recent)//2]
     return dict(spawns=2*past, fills=int(fills) + sum(f for f, _ in recent),
                 toxic=int(toxic) + sum(t for _, t in recent))
+
+
+def instant(ns):
+    """A UTC clock for one instant, in the shape the inventory shows coverage."""
+    return datetime.fromtimestamp(ns // NS, UTC).strftime('%Y-%m-%d %H:%M:%S')
+
+
+def coverage_gaps(timestamps):
+    """Decision instants that follow a step of more than one second.
+
+    The exports carry one decision per 100 ms while the market trades, so a
+    longer step marks a break in the decision stream, whether the market paused
+    or the stored decisions are missing.
+    """
+    return int(np.count_nonzero(np.diff(np.asarray(timestamps)) > NS))
+
+
+def brier_scores(sides, outcome='filled_1000000000ns'):
+    """Raw and calibrated Brier scores for the one-second fill probability.
+
+    A decision enters a score only when it carries both a prediction and a
+    settled label, so the sample count states what each score covers. A day
+    without either reports no score at all.
+    """
+    rows = pl.concat([frame.select((1 - pl.col('p_no_fill')).alias('calibrated'),
+                                   (1 - pl.col('raw_p_no_fill')).alias('raw'),
+                                   pl.col(outcome).cast(pl.Float64).alias('observed'))
+                      for frame in sides.values()]).drop_nulls()
+    if not len(rows):
+        return dict(samples=0, raw=None, calibrated=None)
+    raw, calibrated = rows.select(*[((pl.col(name) - pl.col('observed')) ** 2).mean().alias(name)
+                                    for name in ('raw', 'calibrated')]).row(0)
+    return dict(samples=len(rows), raw=round(raw, 6), calibrated=round(calibrated, 6))
+
+
+def regime_totals(names):
+    """Per-regime cumulative decision counts, with a leading zero.
+
+    A decision without a named regime counts in no row, so the rows and the
+    decision count state how much of the day carries a regime.
+    """
+    codes = np.asarray(names, dtype=object)
+    named = sorted({name for name in codes if isinstance(name, str) and name != 'unassigned'})
+    totals = np.array([np.concatenate(([0], np.cumsum(codes == name))) for name in named], dtype=np.int64)
+    return named, totals.reshape(len(named), len(codes) + 1)
+
+
+def regime_coverage(names, totals, past):
+    """Regime coverage up to the playhead: one count per regime, plus the misses."""
+    named = [[name, int(row[past])] for name, row in zip(names, totals)]
+    return dict(named=named, decisions=past, missing=past - sum(count for _, count in named))
+
+
+def day_summary(open_ns, close_ns, prices, sizes, spawns, sides):
+    """Day-scoped values for the session report.
+
+    A value that the loaded day cannot supply stays None, so the report shows a
+    dash and never a fabricated zero. The profile levels come from the same
+    binning path as the profile panel and the carry lines, and the spawn count
+    covers both sides, as the Inspector Day tab counts them.
+    """
+    px = np.asarray(prices, dtype=np.int64)
+    sz = np.asarray(sizes, dtype=np.int64)
+    volume = int(sz.sum())
+    traded = bool(len(px))
+    return dict(
+        session=dict(open=instant(open_ns), close=instant(close_ns)),
+        prints=int(len(px)), volume=volume,
+        ticks=dict(high=int(px.max()) if traded else None, low=int(px.min()) if traded else None,
+                   span=int(px.max() - px.min()) if traded else None),
+        vwap=float(px @ sz) / volume / 4 if volume else None,
+        levels=volume_profile(px, sz)['levels'] if traded else None,
+        spawns=2 * int(len(spawns)), gaps=coverage_gaps(spawns),
+        brier=brier_scores(sides))
 
 
 def outcome_markers(bars, interval, spawns, prefix, past, recent):
@@ -411,6 +492,60 @@ def auction_instants(timestamps, actions, sides, start):
     return [float(at) for at in np.unique((np.asarray(timestamps)[market] - start) / NS)]
 
 
+# One export page stays a bounded object and a bounded string across the bridge,
+# so a whole day crosses it as several pages instead of one huge transfer.
+SLICE_PAGE = 1800 * NS
+EXPORT_SIDES = ('BOTH', 'BID', 'ASK')
+EXPORT_SERIES = ('raw', 'calibrated', 'both')
+CLASSES = dict(calibrated=('p_no_fill', 'p_benign', 'p_toxic'),
+               raw=('raw_p_no_fill', 'raw_p_benign', 'raw_p_toxic'))
+
+
+def slice_bounds(start, end, now, whole):
+    """The exported slice in nanoseconds from the session open.
+
+    A causal slice stops at the playhead, and only the whole-day switch passes
+    it. A range that would end before it starts is refused, so no request
+    exports an empty file in place of the range it asked for.
+    """
+    if type(start) is not int or type(end) is not int or not 0 <= start <= end <= 86400 * NS:
+        raise ValueError('Invalid slice bounds')
+    end = end if whole else min(end, now)
+    if start > end:
+        raise ValueError('Slice starts after the cursor')
+    return start, end
+
+
+def slice_indexes(spawns, begin, stop):
+    """Decision indexes inside one slice, keeping a decision at each endpoint."""
+    return int(spawns.searchsorted(begin)), int(spawns.searchsorted(stop, side='right'))
+
+
+def outcome_cells(row, index, side, future, observed):
+    """The fill and adverse cells of one exported row.
+
+    A decision outside the FIFO window, and every row of a whole-day export,
+    states the stored labels. A decision inside the window states only what the
+    replay has observed, so a causal export never states a future outcome, and a
+    decision without an observed label stays empty instead of guessing.
+    """
+    if future or index < observed[0]:
+        return dict(fill=row['filled_1000000000ns'], adverse=row['toxic_1000000000ns'])
+    fill, adverse = observed[1].get((index, side), (None, None))
+    return dict(fill=fill, adverse=adverse)
+
+
+def series(row, names):
+    """One probability series, rounded as the frames carry it, null classes kept."""
+    return [None if row[name] is None else round(float(row[name]), 6) for name in names]
+
+
+def fill_p(row, series):
+    """The active series' fill probability, as the chart's numeric values read it."""
+    name = CLASSES['raw' if series == 'raw' else 'calibrated'][0]
+    return None if row[name] is None else round(1 - float(row[name]), 6)
+
+
 class Replay:
     def __init__(self, session, progress, cursor=None, sessions=()):
         self.start, self.end = session.start, session.end
@@ -465,6 +600,11 @@ class Replay:
         self.volume = np.r_[0, trade_sizes.cumsum()]
         self.profile = VolumeProfile(
             self.tape['price_tq'].to_numpy(), trade_sizes)
+        # The report is day scoped, so it is computed once here from the same
+        # trade prefix and profile code as the panels, never on every frame.
+        self.summary = day_summary(self.start, self.end - 3600 * NS, self.tape['price_tq'].to_numpy(),
+                                   trade_sizes, self.spawns, self.sides)
+        self.regime_names, self.regime_totals = regime_totals(self.sides['BID']['regime'].to_list())
         self.bars = {1000: Bars(timestamps, prices, 1000, self.volume)}
         then = monotonic()
         for interval in INTERVALS:
@@ -709,6 +849,93 @@ class Replay:
             recent.append((label.timestamp_ns, filled, self.status(item) == 'Toxic'))
         return outcome_markers(bars, self.interval, self.spawns, self.prefix, self.next_spawn, recent)
 
+    def report(self):
+        """The session report: day values once per load, coverage at the playhead."""
+        return dict(self.summary, regimes=regime_coverage(
+            self.regime_names, self.regime_totals, self.next_spawn))
+
+    def observed(self):
+        """The fill and adverse labels that the replay has observed, by decision.
+
+        A decision inside the FIFO window still carries a live label, so its fill
+        counts only once the label fills and its adverse move only after the
+        further one-second horizon. The floor names the first decision that needs
+        this answer, because every older decision has passed both horizons at the
+        last observed event. Indices without a live label stay absent, so an
+        export states nothing that the replay did not see.
+        """
+        last = int(self.ts[self.index-1]) if self.index > 0 else int(self.start)
+        first = self.next_spawn - len(self.labels)//2
+        return first, {
+            (first + k//2, side): OBSERVED[outcome(label, fill, toxic, self.now, last, self.reveal)]
+            for k, (side, label, fill, toxic, _) in enumerate(self.labels)}
+
+    def slice_ahead(self, first, last, names):
+        """Queue depth ahead of the touch at each decision of one slice.
+
+        The export replays a book of its own from the nearest FIFO checkpoint,
+        so it never moves the live replay, and a whole-day slice costs one pass
+        of the same loop that a seek uses. Only the exported sides are labelled.
+        """
+        depth = {name: [] for name in names}
+        if last <= first:
+            return depth
+        warm = int(self.boundaries[first])
+        stop = int(self.boundaries[last-1]) + 1
+        offset, book = restore(self.states, warm, self.start, self.symbol, self.instrument)
+        following = first
+        for i, row in enumerate(self.data.slice(offset, stop - offset).iter_rows(), offset):
+            e = event(row, self.symbol, self.instrument)
+            if i % STRIDE == 0:
+                book._events = RollingEventTracker()
+            book.apply(e)
+            if following < last and i == self.boundaries[following]:
+                for side in depth:
+                    label = spawn_label(book, e.timestamp_ns, side)
+                    depth[side].append(None if label is None else int(label.total_queue_depth_ahead))
+                following += 1
+        return depth
+
+    def export_slice(self, now, interval, start=0, end=86400 * NS, side='BOTH',
+                     probability='both', whole=False, reached=None, outcomes=None, reveal=False):
+        """One bounded page of spawns in the slice, with the depth ahead of each touch.
+
+        now, interval and the observed labels come from a clock snapshot taken
+        under the lock, so the export runs without that lock and a causal slice
+        still ends at the playhead the request saw. The reached index caps the
+        exclusive end, because a cursor between a print and the F_LAST of the same
+        instant has not reached that decision. next names the first instant of the
+        following page, so a whole day crosses the bridge as bounded pages.
+        """
+        if side not in EXPORT_SIDES or probability not in EXPORT_SERIES or type(whole) is not bool:
+            raise ValueError('Invalid slice filter')
+        begin, stop = slice_bounds(start, end, now, whole)
+        span = min(stop, begin + SLICE_PAGE)
+        first, last = slice_indexes(self.spawns, self.start + begin, self.start + span)
+        if not whole and reached is not None:
+            last = max(first, min(last, reached))
+        names = [name for name in ('BID', 'ASK') if side in ('BOTH', name)]
+        ahead = self.slice_ahead(first, last, names)
+        future, observed = whole or reveal, (0, {}) if outcomes is None else outcomes
+        rows = {}
+        for name in names:
+            px = 'bid_px_00' if name == 'BID' else 'ask_px_00'
+            rows[name] = [dict(index=j, ns=str(row['timestamp_ns']),
+                               bar_ns=str(row['timestamp_ns'] - row['timestamp_ns'] % (interval * 1000000)),
+                               side=name, price=row[px], ahead=ahead[name][j - first],
+                               spread=row['spread_tq'], bid=row['bid_sz_00'], ask=row['ask_sz_00'],
+                               regime=row['regime'], raw=series(row, CLASSES['raw']),
+                               calibrated=series(row, CLASSES['calibrated']),
+                               fill_probability=fill_p(row, probability),
+                               **outcome_cells(row, j, name, future, observed))
+                          for j, row in enumerate(self.sides[name].slice(first, last - first)
+                                                  .iter_rows(named=True), first)]
+        # Paired decisions keep one chronological order, bid before ask.
+        return dict(start=str(self.start + begin), end=str(self.start + stop),
+                    next=span + 1 if span < stop else None,
+                    rows=rows[names[0]] if len(names) == 1
+                    else [row for pair in zip(*rows.values()) for row in pair])
+
     def day_detail(self):
         recent = []
         # Reveal applies to individual orders, not the observed Day totals.
@@ -754,6 +981,7 @@ class Replay:
                     regimeChanges=self.regimes, auctions=self.auctions, carry=getattr(self, 'carry', None),
                     selection=dict(ns=str(self.now), source=self.source, pinned=self.pinned is not None,
                                    spawn=self.spawn_detail(), event=self.event_detail()), day=day,
+                    report=self.report(),
                     sessionOnly=self.session_only, largeTrade=LARGE_TRADE, largestTrade=self.largest,
                     firstEvent=int(self.ts.searchsorted(self.bounds[0])),
                     coverage=[(t-self.start)/NS for t in self.coverage],
@@ -773,6 +1001,22 @@ class Clock:
         self.changed = Condition()
         self.version = 0
         self.anchor = monotonic()
+
+    def slice_pages(self, day, start, end, side, probability, whole):
+        # Keep the original replay and clock values for this response. Building
+        # each page uses only the day's immutable data and a private FIFO book.
+        with self.changed:
+            replay = self.day
+            if replay.identity['id'] != day:
+                raise ValueError('Replay day changed')
+            snapshot = dict(now=replay.now - replay.start, interval=replay.interval, reached=replay.next_spawn,
+                            outcomes=replay.observed(), reveal=replay.reveal)
+        while True:
+            page = replay.export_slice(**snapshot, start=start, end=end, side=side, probability=probability, whole=whole)
+            yield page
+            start = page['next']
+            if start is None:
+                return
 
     def control(self, command):
         with self.changed:
@@ -930,6 +1174,21 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/load':
                 loader.start(**command)
                 return self.respond(loader.status())
+            if self.path == '/slice':
+                clock = loader.clock
+                if not clock:
+                    return self.send_error(404)
+                pages = clock.slice_pages(**command)
+                try:
+                    for i, page in enumerate(pages):
+                        if i == 0:
+                            self.send_response(200)
+                            self.send_header('Content-Type', 'application/x-ndjson')
+                            self.end_headers()
+                        self.wfile.write(json.dumps(page).encode() + b'\n')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             if self.path != '/control' or not loader.clock:
                 return self.send_error(404)
             version = loader.clock.control(command)

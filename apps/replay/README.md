@@ -121,6 +121,47 @@ The CSV file has one header row and one data row, quotes fields with commas or q
 A string field that starts with =, +, - or @ is marked as text, so a spreadsheet does not run it as a formula.
 An export with no selected spawn or event shows an error and writes no file.
 Select a spawn or event and use **Retry** to export it at the new cursor.
+A spawn range exports from the session report instead.
+
+**Session report** in the header opens the day report in the right rail.
+The rail holds one panel at a time, and **Inspector** switches from the report to the Inspector.
+An open or closed rail narrows or widens the chart, and the chart redraws once for the new width.
+The panel never takes the keyboard from the replay, so the transport shortcuts keep working.
+**Close** returns the rail to the Inspector when the Inspector was open, and collapses it otherwise.
+Every number comes from the sidecar, so no report value has a second implementation in the renderer:
+
+- **Session** shows the open and close instants of the trading day in UTC.
+  The day opens at 17:00 Chicago time on the prior date and closes at 16:00 Chicago time, one hour before the next open.
+- **Day** shows the print count, the traded volume, the high, low and range in ticks, the VWAP at the last print, the POC, VAH and VAL, the day spawn count and the count of coverage gaps.
+  The three levels come from the same profile binning and the same tick rule as the profile legend and the prior-session carry lines.
+- **Up to playhead** shows the spawn, fill and toxic counts and the regime coverage, which counts the decisions of each named regime and the decisions that carry no regime.
+  These are the counts that the Inspector Day tab already shows.
+- **Model fit** shows the raw and calibrated Brier score of the one-second fill probability with the sample count it covers.
+  Only decisions with both a prediction and a settled label enter a score.
+
+A value that the loaded day cannot supply reads as a dash, never as a zero.
+A coverage gap is a step of more than one second between two decisions, because the exports carry one decision about every 100 ms while the market trades.
+A day without predictions or labels reports no score, and a day without prints reports no prices, no VWAP and no levels.
+
+**Slice export** writes every spawn between two instants of the loaded session.
+Start and End accept a UTC clock such as 16:00:00.125 or elapsed time such as +18:00 from the Globex open.
+An empty field means its default, which is the session open for Start and the playhead for End, so the placeholders show the current range.
+The empty End moves to the last stored instant while **Include data after the cursor** is on, so one click exports the whole session.
+The end never passes the playhead unless **Include data after the cursor** is on, and that switch is the only way to export past it.
+A range that the cursor would invert is refused with an error instead of writing an empty file.
+The export follows the active queue side and the active probability mode.
+Every row keeps both probability series, and a fill probability column carries the active series' fill probability, as the chart's numeric values do.
+Each row holds the decision time, its bar start at the active wick interval, the side, the price in ticks, the queue depth ahead of the touch, the spread and the touch sizes, the regime, both series and the one-second fill and adverse labels.
+A row states a fill or adverse label only after the replay has observed it, so a causal export never states an outcome past the cursor.
+An unsettled label stays empty, and **Include data after the cursor** or **Reveal all outcomes** states the stored labels instead.
+The export holds a decision only when the replay has reached it, so a cursor between a print and the last event of the same instant exports no decision it has not seen.
+The queue depth comes from a book replay that the export runs on its own copy, so a slice export never moves the replay.
+The CSV file has one header row and one row per spawn.
+The JSON file is one array with a stable key order per row, written without indentation because a whole day holds almost a million rows.
+The sidecar pages a wide range and the app appends one bounded page per write, so the largest export stays a few megabytes per transfer.
+Both files are byte-identical on a repeated export of the same slice, and an empty slice writes the header alone or an empty array.
+The default name adds both exact slice bounds, so the file states the range that it actually covers.
+A failed slice export shows its error in the status strip, and **Retry** runs the same request again.
 
 ## Transport and navigation
 

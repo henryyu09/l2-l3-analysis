@@ -1,4 +1,4 @@
-import type { DayStamp, ExportFormat, ExportTarget } from './export'
+import type { DayStamp, ExportFormat, ExportTarget, SliceRequest } from './export'
 import type { Cursor } from './workspace'
 
 export type DayTarget = { id: string; date: string; replay: boolean }
@@ -6,6 +6,7 @@ export type DayTarget = { id: string; date: string; replay: boolean }
 export type Operation =
   | { kind: 'load'; day: DayTarget; cursor?: Cursor }
   | { kind: 'export'; format: ExportFormat; day: DayStamp; target?: ExportTarget; ns: string }
+  | { kind: 'slice'; format: ExportFormat; day: DayStamp; request: SliceRequest }
   | { kind: 'screenshot'; day: DayStamp; ns: string }
   | { kind: 'copy'; day: DayStamp; ns: string }
   | { kind: 'cancel' }

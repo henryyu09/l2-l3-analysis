@@ -9,9 +9,10 @@ import { Inspector, Tape } from './Details'
 import { Transport, type Action } from './Transport'
 import { controlQueue, cursor, defaults, favorite, inStream, opened, saveDue, waitForPause, workspaceStore, type Cursor, type Library, type View } from './workspace'
 import { frameBuffer } from './frameBuffer'
-import { exportCsv, exportJson, exportName, screenshotName, selected } from './export'
+import { exportCsv, exportJson, exportName, screenshotName, selected, type DayStamp, type ExportFormat, type SliceRequest } from './export'
 import { copyLink } from './link'
 import { failed, idle, retryOnce, type Operation, type Retry } from './retry'
+import { SessionReport } from './Report'
 import { HelpDialog, StatusBar, type Job } from './Status'
 import { PROFILE_ROWS_MAX, PROFILE_ROWS_MIN, PROFILE_WIDTH_MAX, PROFILE_WIDTH_MIN, clampProfileRows, clampProfileWidth, depths, intervals, loadDisplay, presets, probabilities, queues, type Display } from './display'
 import './style.css'
@@ -35,7 +36,8 @@ declare global {
       prints(): Promise<{ day: string | null; open: number; data: ArrayBuffer | Uint8Array }>
       subscribe(listener: (json: string) => void): () => void
       screenshot(name: string): Promise<boolean>
-      save(name: string, content: string): Promise<boolean>
+      save(name: string, content: string): Promise<void>
+      slice(day: DayStamp, format: ExportFormat, request: SliceRequest): Promise<void>
       copy?(text: string): Promise<boolean>
     }
   }
@@ -78,6 +80,11 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
   const { frame, error, links, inspect, tab, retry } = usePlayback()
   const { reveal, regime } = frame ?? {}
   const [leaving, setLeaving] = useState(false)
+  const [report, setReport] = useState(false)
+  // One rail state keeps the report and the Inspector exclusive, so a click on
+  // either header button switches the panel instead of changing a hidden
+  // preference, and one redraw follows every visibility change.
+  const rail = report ? 'report' : inspect ? 'inspector' : null
   const help = useRef<HTMLDialogElement>(null)
   const openHelp = useCallback(() => help.current?.showModal(), [])
   async function pauseThen(next: () => void) {
@@ -127,7 +134,7 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
     displayRef.current = display
     linksRef.current = links
     window.dispatchEvent(new Event('resize'))
-  }, [links, inspect, display])
+  }, [links, rail, display])
   useEffect(() => {
     const view = plots(second => { if (linksRef.current.wick) seek(second) },
       // A marker names an exact instant in nanoseconds from the session open and
@@ -187,7 +194,7 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       off(); cancelAnimationFrame(requested); window.removeEventListener('resize', schedule); view.remove()
     }
   }, [])
-  return <main className={inspect ? 'expanded' : ''}>
+  return <main className={rail ? 'expanded' : ''}>
     <header className="flex items-center gap-4">
       <button disabled={leaving} onClick={() => pauseThen(home)}>Home</button>
       <button disabled={leaving} onClick={() => pauseThen(browse)}>Open a day</button>
@@ -201,7 +208,11 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
         <input type="checkbox" checked={!!reveal} onChange={e => control('reveal', e.target.checked)} />
         <span className={reveal ? 'gold' : ''}>Reveal all outcomes</span>
       </label>
-      <button aria-pressed={inspect} onClick={() => usePlayback.setState({ inspect: !inspect })}>Inspector</button>
+      <button aria-pressed={rail === 'inspector'} onClick={() => {
+        setReport(false)
+        usePlayback.setState({ inspect: rail !== 'inspector' })
+      }}>Inspector</button>
+      <button aria-pressed={rail === 'report'} onClick={() => setReport(rail !== 'report')}>Session report</button>
     </header>
     <section><h2 className="wick-head">Trades {menu('Wick interval', 'interval', Object.keys(intervals))}
       <label><input type="checkbox" checked={display.markers} onChange={() => update({ markers: !display.markers })}/> Outcome Markers</label>
@@ -241,7 +252,9 @@ function Workspace({ day, model, sidecar, job, run, retryNow, home, browse }: {
       </div>
       <div className="orders">{sides.map(s => <canvas key={s} id={s} onClick={click}/>)}</div>
     </section>
-    {inspect && (frame ? <Inspector frame={frame} probability={display.probability} tab={tab} setTab={tab => usePlayback.setState({ tab })}/> : <section className="inspector"/>)}
+    {rail === 'report'
+      ? (frame?.report ? <SessionReport frame={frame} display={display} run={run} onClose={() => setReport(false)}/> : <section className="inspector"/>)
+      : rail === 'inspector' && (frame ? <Inspector frame={frame} probability={display.probability} tab={tab} setTab={tab => usePlayback.setState({ tab })}/> : <section className="inspector"/>)}
     <StatusBar frame={frame} day={day} model={model} sidecar={sidecar} job={job}
       retry={retry} run={run} retryNow={retryNow} onHelp={openHelp}/>
     <Controls onHelp={openHelp}/>
@@ -419,6 +432,9 @@ function App() {
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
       await window.replay.screenshot(screenshotName(operation.day, operation.ns))
       return
+    }
+    if (operation.kind === 'slice') {
+      return window.replay.slice(operation.day, operation.format, operation.request)
     }
     if (!operation.target) throw Error('Nothing is selected to export')
     await window.replay.save(exportName(operation.day, operation.target.kind, operation.format, operation.ns),

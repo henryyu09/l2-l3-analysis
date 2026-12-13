@@ -16,6 +16,13 @@ main.expanded { grid-template-columns: minmax(0,1fr) max(190px,15%) max(280px,21
 .inspector dt, th { color: #95a5bd; font-weight: 400; }
 .inspector dd { user-select: text; font-family: ui-monospace, monospace; font-size: 12px; }
 .inspector p, .prints p { padding: 12px; color: #95a5bd; }
+.report h2 button { flex: none; margin-left: auto; height: 24px; font-size: 12px; }
+.report .slice { display: grid; gap: 8px; padding: 10px 12px 14px; font-size: 12px; }
+.report .slice label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.report .slice label.whole { justify-content: flex-start; }
+.report .slice input[type=text] { width: 124px; cursor: text; background: #151e2b; border: 1px solid #37475d; border-radius: 4px; padding: 4px 6px; font: 12px ui-monospace, Menlo, monospace; }
+.report .slice .row { display: flex; align-items: center; gap: 8px; }
+.report .slice .row button { flex: none; height: 24px; padding: 0 12px; font-size: 12px; }
 .prints { grid-row: span 2; }
 main h2:not(.queue-head) { gap: 8px; padding: 0 10px; white-space: nowrap; }
 main h2.wick-head { flex-wrap: wrap; height: auto; min-height: 34px; padding-block: 4px; row-gap: 3px; }

@@ -1,9 +1,11 @@
 const { app, dialog, clipboard } = require('electron')
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { readFile, readdir } = require('node:fs/promises')
 const dir = process.argv[2]
 app.setPath('userData', dir)
-const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay: true }
+const day = { dataset: 'bear', date: '2025-03-11', id: 'bear:2025-03-11', replay: true,
+  spawns: 2, fills: 1, toxic: 0 }
 const other = { ...day, date: '2025-03-10', id: 'bear:2025-03-10' }
 const frame = {
   day, selection: { ns: '1741699200123456789', source: 'time' },
@@ -13,6 +15,15 @@ const frame = {
   // One named regime change two seconds before the close, so the strip has a
   // marker inside the four-bar window that the band checks send.
   regimeChanges: [[82798, 'mid']], auctions: [],
+  // The day report that a loaded frame carries. Empty levels and no labels keep
+  // the dash paths on screen, as a day that cannot supply them would.
+  report: {
+    session: { open: '2025-03-10 22:00:00', close: '2025-03-11 21:00:00' },
+    prints: 3, volume: 4, ticks: { high: 304, low: 300, span: 4 }, vwap: 300.5,
+    levels: null, spawns: 2, gaps: 0,
+    brier: { samples: 0, raw: null, calibrated: null },
+    regimes: { named: [['mid', 2]], decisions: 2, missing: 0 },
+  },
 }
 const close = Date.UTC(2025, 2, 11, 21)
 // Three prints over the two minutes before the close: (ms from the open, price
@@ -20,9 +31,14 @@ const close = Date.UTC(2025, 2, 11, 21)
 // well below the candle range, so the price scale has to fit the overlay for the
 // line to land inside the pane.
 const prints = new Int32Array([0, 300, 1, 0, 60000, 304, 2, 0, 119000, 300, 1, 0])
-const commands = []
+const commands = [], slices = []
 let current = null, copied, saved, inventoryReads = 0
-dialog.showSaveDialog = async (_, options) => { saved = options.defaultPath; return { canceled: true } }
+const output = path.join(dir, 'slice.json')
+let truncate = false
+dialog.showSaveDialog = async (_, options) => {
+  saved = options.defaultPath
+  return saved.endsWith('-slice.json') ? { canceled: false, filePath: output } : { canceled: true }
+}
 clipboard.writeText = text => { copied = text; throw Error('Copy failed') }
 dialog.showErrorBox = (_, message) => { console.error(message); app.quit() }
 // Keep the real preload, IPC handlers and frame stream. No market data is required.
@@ -35,6 +51,16 @@ global.fetch = async (url, options) => {
       'X-Replay-Day': day.id, 'X-Replay-Start': String(close - 120000),
     } })
     case '/control': commands.push(JSON.parse(options.body)); return Response.json(1)
+    case '/slice':
+      slices.push(JSON.parse(options.body))
+      return new Response([0, 1].slice(0, truncate ? 1 : 2).map(index => {
+        const ns = String(1741699200000000000n + BigInt(index) * 1000000000n)
+        const row = { index, ns, bar_ns: ns, side: index ? 'ASK' : 'BID', price: 100 + index,
+          ahead: null, spread: 1, bid: 4, ask: 2, regime: 'mid', fill_probability: null,
+          raw: [null, null, null], calibrated: [null, null, null], fill: null, adverse: null }
+        return JSON.stringify({ start: '1741699200000000000', end: '1741699202000000000',
+          next: index ? null : 1000000000, rows: [row] }) + '\n'
+      }).join(''))
     case '/frames': return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ ...frame, day: current === other.id ? other : day })}\n\n`))
     } }))
@@ -88,6 +114,67 @@ app.once('browser-window-created', (_, win) => {
         while (document.querySelector('.status .info button, .status [role=status]')) await new Promise(requestAnimationFrame)
       })
       assert.match(saved, /123456790-event\.csv$/)
+      // The session report reads the frame, and its slice export meets the bridge,
+      // the request filters and the serializer in one pass.
+      await run(async () => {
+        const wait = async check => {
+          for (let i = 0; i < 150; i++) {
+            if (check()) return
+            await new Promise(requestAnimationFrame)
+          }
+          throw Error(document.body.innerText)
+        }
+        ;[...document.querySelectorAll('button')].find(b => b.textContent === 'Session report').click()
+        await wait(() => document.querySelector('[aria-label="Session report"]'))
+        const panel = document.querySelector('[aria-label="Session report"]').innerText
+        for (const field of ['Open UTC', '2025-03-10 22:00:00', 'Print', 'Coverage gaps',
+          'Brier calibrated', 'Include data after the cursor']) {
+          if (!panel.includes(field)) throw Error(`report missing ${field}: ${panel}`)
+        }
+        // The rail holds one panel at a time: the Inspector button switches the
+        // panel, and opening the report while the rail is collapsed must refit the
+        // chart, whose width changed with the rail.
+        const state = () => [!!document.querySelector('[aria-label="Session report"]'),
+          !!document.querySelector('.inspector:not(.report)')]
+        const header = text => [...document.querySelectorAll('header button')].find(b => b.textContent === text)
+        // A drawn overlay canvas fills its own element, so a stale width means that
+        // the rail changed the chart and nothing redrew it.
+        const fitted = () => {
+          const canvas = document.getElementById('probabilities')
+          return canvas.width === Math.round(canvas.clientWidth * devicePixelRatio)
+        }
+        if (!document.querySelector('[aria-label="Session report"]') || state()[1]) {
+          throw Error('the report did not replace the Inspector')
+        }
+        header('Inspector').click()
+        await wait(() => !state()[0] && state()[1])
+        header('Inspector').click()
+        await wait(() => !state()[0] && !state()[1])
+        await wait(fitted)
+        header('Session report').click()
+        await wait(() => state()[0] && !state()[1])
+        await wait(fitted)
+        document.querySelector('[aria-label="Close session report"]').click()
+        await wait(() => !state()[0])
+        header('Session report').click()
+        await wait(() => state()[0])
+        document.querySelector('.whole input').click()
+        document.querySelector('[aria-label="Export slice as JSON"]').click()
+        await wait(() => !document.querySelector('[aria-label="Export slice as JSON"]').disabled)
+        document.querySelector('[aria-label="Close session report"]').click()
+        await wait(() => !document.querySelector('[aria-label="Session report"]'))
+      })
+      assert.deepEqual(slices, [{ day: day.id, start: 0, end: 2000000000, side: 'BOTH', probability: 'calibrated', whole: true }])
+      assert.match(saved, /13-20-02\.000000000-slice\.json$/)
+      const bytes = await readFile(output, 'utf8')
+      assert.ok(bytes.endsWith(']\n'))
+      assert.deepEqual(JSON.parse(bytes).map(row => [row.index, row.side, row.utc]), [
+        [0, 'BID', '2025-03-11T13:20:00.000000000Z'], [1, 'ASK', '2025-03-11T13:20:01.000000000Z']])
+      truncate = true
+      await assert.rejects(run(() => window.replay.slice({ dataset: 'bear', date: '2025-03-11' }, 'json',
+        { start: 0, end: 2000000000, side: 'BOTH', probability: 'both', whole: true })), /Incomplete day slice/)
+      assert.equal(await readFile(output, 'utf8'), bytes)
+      assert.ok(!(await readdir(dir)).some(file => file.startsWith('.replay-')))
       win.webContents.setBackgroundThrottling(false)
       await run(() => document.querySelector('[aria-label="Session bands"]').click())
       const bars = [4, 3, 2, 1].map(s => [close / 1000 - s, 100, 101, 99, 101, 1, 1])
